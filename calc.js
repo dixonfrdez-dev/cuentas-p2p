@@ -16,7 +16,7 @@ export const DEFAULT_CFG = {
   pmPct: 0.003, pmMin: 14,
   capitalInicial: 0, incluirGanancia: true,
   metaBs: 0, metaUsdt: 0,
-  loteViejoH: 6, sonido: true,
+  loteViejoH: 6, sonido: true, gananciaDia: "venta",
   bsInicial: 0, wallyInicial: 0,
 };
 
@@ -144,14 +144,14 @@ export function computeLots(ops, cfg = DEFAULT_CFG) {
         const piece = { opId: op.id, lotN: lot.n, take, gain, bankShare, buyFeeShare, pb: price, at: op.at, closesLot: closed, user: op.user || "" };
         lot.pieces.push(piece);
         pieces.push(piece);
-        realized.push({ at: op.at, cur, gain, lotN: lot.n, opId: op.id, take, ps: lot.ps });
+        realized.push({ at: cfg.gananciaDia === "compra" ? op.at : lot.openedAt, buyAt: op.at, cur, gain, lotN: lot.n, opId: op.id, take, ps: lot.ps });
         left -= take;
       }
       info[op.id] = { kind: "compra", cur, total, bank, paid: total + bank, fee, inUSDT: usdt - fee, pieces, sinLote: left > EPS ? left : 0 };
     }
   }
   for (const l of lots) l.closed = l.remaining < EPS;
-  return { lots, info, realized };
+  return { lots, info, realized, cfgDia: cfg.gananciaDia || "venta" };
 }
 
 export function lotBreakEven(lot, cfg = DEFAULT_CFG) {
@@ -169,7 +169,7 @@ export function periodTotals(ops, res, period, cur = null, now = Date.now()) {
     if (op.type === "venta") { t.ventasUSDT += Number(op.usdt) || 0; t.nOps++; }
     if (op.type === "compra") { t.comprasUSDT += Number(op.usdt) || 0; t.nOps++; }
   }
-  for (const l of res.lots) if (l.closedAt && l.pieces.length && inPeriod(l.closedAt, period, now) && (!cur || l.cur === cur)) t.cierres++;
+  for (const l of res.lots) if (l.closedAt && l.pieces.length && inPeriod(res.cfgDia === "compra" ? l.closedAt : l.openedAt, period, now) && (!cur || l.cur === cur)) t.cierres++;
   return t;
 }
 

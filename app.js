@@ -412,6 +412,7 @@ function viewAjustes(res) {
   <div class="card glass"><h2>🔔 Avisos</h2>
     <label class="f" for="s-viejo">Avisar si un lote sigue abierto después de</label>
     <select id="s-viejo" class="in">${[3, 6, 12, 24].map((h) => `<option value="${h}" ${Number(c.loteViejoH) === h ? "selected" : ""}>${h} horas</option>`).join("")}</select>
+    <label class="f" for="s-gdia">La ganancia de un lote cuenta en el día de…</label><select id="s-gdia" class="in"><option value="venta" ${c.gananciaDia !== "compra" ? "selected" : ""}>la venta que abrió el lote</option><option value="compra" ${c.gananciaDia === "compra" ? "selected" : ""}>la compra que lo cerró</option></select></label>
     <label class="toggle"><input type="checkbox" id="s-sonido" ${c.sonido !== false ? "checked" : ""}> Campanita al cerrar un lote</label>
     <button class="btn sec small" data-act="chime">🔔 Probar sonido</button>
   </div>
@@ -435,7 +436,7 @@ async function saveAjustes() {
     metaBs: n("s-metaBs", "bs") || 0, metaUsdt: n("s-metaUsdt") || 0,
     capitalInicial: n("s-cap") || 0, incluirGanancia: document.getElementById("s-incl").checked,
     bsInicial: n("s-bsIni", "bs") || 0, wallyInicial: n("s-wIni") || 0,
-    loteViejoH: Number(val("s-viejo")) || 6, sonido: document.getElementById("s-sonido").checked,
+    loteViejoH: Number(val("s-viejo")) || 6, sonido: document.getElementById("s-sonido").checked, gananciaDia: document.getElementById("s-gdia").value,
   };
   if (!(patch.apoloPct >= 0) || !(patch.pmPct >= 0) || !(patch.pmMin >= 0)) { err.textContent = "Revisa las comisiones."; return; }
   try { await saveCfg(patch); toast("Ajustes guardados ✅"); render(); } catch (e) { err.textContent = "No se pudo guardar: " + (e.code || e.message); }
