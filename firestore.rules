@@ -1,0 +1,96 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+
+    function myEmail() {
+      return request.auth.token.get('email', '').lower();
+    }
+
+    // Admin principal (dueño de la app), fijo:
+    function isOwner() {
+      return signedIn() && myEmail() == 'dixonfrdez@gmail.com';
+    }
+
+    // Admins extra (opcional): documento config/admins con { emails: ["otro@gmail.com"] }
+    function isAdmin() {
+      return isOwner() || (signedIn()
+        && exists(/databases/$(database)/documents/config/admins)
+        && myEmail() in get(/databases/$(database)/documents/config/admins).data.emails);
+    }
+
+    function isApproved(uid) {
+      return signedIn() && request.auth.uid == uid
+        && (isOwner() || get(/databases/$(database)/documents/users/$(uid)).data.status == 'aprobado');
+    }
+
+    // Lista de admins: solo un admin la puede leer; nadie la cambia desde la app
+    // (se crea a mano en la consola de Firebase).
+    match /config/admins {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Perfil de cada usuario
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+
+      // Al registrarse: solo su propio perfil y en estado 'pendiente'
+      // (el dueño de la app entra directo como 'aprobado')
+      allow create: if signedIn() && request.auth.uid == uid
+        && (request.resource.data.status == 'pendiente'
+            || (isOwner() && request.resource.data.status == 'aprobado'))
+        && request.resource.data.email == myEmail()
+        && request.resource.data.keys().hasOnly(['email', 'name', 'status', 'createdAt', 'lastLoginAt']);
+
+      // El usuario puede actualizar su nombre y último ingreso, pero NUNCA su estado.
+      // Solo un admin cambia el estado (aprobar / bloquear).
+      allow update: if isAdmin()
+        || (signedIn() && request.auth.uid == uid
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt']));
+
+      allow delete: if isAdmin();
+
+      // Datos del negocio (productos, compras, ventas, clientes, abonos, ajustes):
+      // cada quien solo los suyos y solo si está aprobado.
+      match /{coleccion}/{docId} {
+        allow read, write: if isApproved(uid);
+      }
+    }
+
+    // ================= Cuentas P2P (app aparte, mismo proyecto) =================
+    function isApprovedP2P(uid) {
+      return signedIn() && request.auth.uid == uid
+        && (isOwner() || get(/databases/$(database)/documents/p2pUsers/$(uid)).data.status == 'aprobado');
+    }
+
+    // Perfil de cada usuario de Cuentas P2P
+    match /p2pUsers/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+
+      allow create: if signedIn() && request.auth.uid == uid
+        && (request.resource.data.status == 'pendiente'
+            || (isOwner() && request.resource.data.status == 'aprobado'))
+        && request.resource.data.email == myEmail()
+        && request.resource.data.keys().hasOnly(['email', 'name', 'status', 'createdAt', 'lastLoginAt']);
+
+      // El usuario actualiza su nombre / último ingreso, nunca su estado.
+      allow update: if isAdmin()
+        || (signedIn() && request.auth.uid == uid
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt', 'reviewedAt']));
+
+      allow delete: if isAdmin();
+
+      // Operaciones, notas de usuarios y ajustes: cada quien solo los suyos y solo si está aprobado.
+      match /{coleccion}/{docId} {
+        allow read, write: if isApprovedP2P(uid);
+      }
+    }
+
+    // Todo lo demás, cerrado
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
