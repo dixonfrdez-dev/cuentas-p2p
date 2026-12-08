@@ -25,13 +25,14 @@ function toast(msg, ms = 2800) {
   $toast.textContent = msg; $toast.classList.add("show");
   clearTimeout(toast._t); toast._t = setTimeout(() => $toast.classList.remove("show"), ms);
 }
-const whenF = (ms) => new Intl.DateTimeFormat("es-VE", { timeZone: TZ, day: "2-digit", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+const whenF = (ms) => (Number.isFinite(ms) && ms > 0 ? new Intl.DateTimeFormat("es-VE", { timeZone: TZ, day: "2-digit", month: "short", ...(C.dayKey(ms).slice(0, 4) !== C.dayKey(Date.now()).slice(0, 4) ? { year: "numeric" } : {}), hour: "numeric", minute: "2-digit" }).format(new Date(ms)) : "sin fecha");
 const dayF = (k) => { const [y, m, d] = k.split("-").map(Number); return new Intl.DateTimeFormat("es-VE", { timeZone: "UTC", weekday: "short", day: "2-digit", month: "short", year: "numeric" }).format(new Date(Date.UTC(y, m - 1, d))); };
 const tsToMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : typeof v === "number" ? v : null);
 function toLocalInput(ms) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
+const dateTxt = (ms) => { if (!(Number.isFinite(ms) && ms > 0)) return "sin fecha"; const v = toLocalInput(ms); return `${v.slice(8, 10)}/${v.slice(5, 7)}/${v.slice(0, 4)} ${v.slice(11)}`; };
 function fromLocalInput(v) {
   const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   return m ? C.caracasMs(+m[1], +m[2], +m[3], +m[4], +m[5]) : NaN;
@@ -275,6 +276,7 @@ function viewSummary(res, cur) {
     <div class="sub">${t.nOps} operaciones · ${fmtQ(t.ventasUSDT, 2)} USDT vendidos · ${fmtQ(t.comprasUSDT, 2)} comprados · ${t.cierres} lote(s) cerrado(s)</div>
     <div class="goals">${cur !== "USD" ? goalBar("Meta Bs de hoy", today.gainVES, S.cfg.metaBs, "VES") : ""}${cur !== "VES" ? goalBar("Meta Cripto de hoy", today.gainUSD, S.cfg.metaUsdt, "USD") : ""}</div>
   </div>
+  ${badDatesCard()}
   <div class="actions">
     <button class="act sell" data-act="op" data-type="venta"><span class="ic">↗</span>Venta</button>
     <button class="act buy" data-act="op" data-type="compra"><span class="ic">↙</span>Compra</button>
@@ -290,7 +292,7 @@ function viewSummary(res, cur) {
       .filter((x) => x[3]).map(([k, ic, l]) => `<button class="tool" data-act="tool" data-k="${k}"><span>${ic}</span>${l}</button>`).join("")}
   </div></div>
   <div class="card glass"><div class="hrow"><h3>🧾 Operaciones · ${esc(label)}</h3><span class="muted">${hist.length}</span></div>
-    ${hist.length ? hist.map((o) => opCard(o, res)).join("") : `<div class="empty">Sin operaciones en este período.${S.period === "hoy" && !S.day ? ` Toca «Todo» para ver todas.` : ""}</div>`}
+    ${hist.length ? hist.map((o) => opCard(o, res)).join("") : `<div class="empty">Sin operaciones en este período.${S.ops.length && !S.day && S.period !== "todo" ? ` Tienes <b>${S.ops.length}</b> operaciones en total: toca <button class="link" data-act="period" data-p="todo">«Todo»</button> para verlas.` : ""}</div>`}
   </div>`;
 }
 
@@ -519,6 +521,27 @@ function lotCloseNotice(before, after, opId) {
   }
 }
 
+// ---------- operaciones con fecha rara ----------
+function badDatesCard() {
+  const bad = C.sortOps(C.badDateOps(S.ops));
+  if (!bad.length) return "";
+  const fixable = bad.filter((o) => C.fixAt(o.at, Date.now(), C.FIRST_OP_MS).ok);
+  return `<div class="card warn"><b>⚠️ ${bad.length} operaci${bad.length === 1 ? "ón" : "ones"} con fecha rara</b>
+    <p class="note">Por eso no salen en Hoy / Semana. Corrígelas para que cuenten bien en los lotes.</p>
+    ${bad.map((o) => `<div class="s" style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span>${o.type === "venta" ? "Venta" : o.type === "compra" ? "Compra" : esc(o.type || "")} ${qF(o.usdt, 4)} USDT${o.user ? ` · ${esc(o.user)}` : ""}${o.order ? ` · #${esc(o.order)}` : ""} · guardada: <b>${esc(dateTxt(o.at))}</b></span><button class="btn sec small" data-act="fixdate1" data-id="${esc(o.id)}">Corregir fecha</button></div>`).join("")}
+    ${fixable.length ? `<button class="btn small" data-act="fixdates">🛠️ Arreglar año automáticamente (${fixable.length})</button>` : ""}</div>`;
+}
+async function fixDatesAuto() {
+  const now = Date.now();
+  const list = C.badDateOps(S.ops).map((o) => ({ o, fx: C.fixAt(o.at, now, C.FIRST_OP_MS) })).filter((x) => x.fx.ok);
+  if (!list.length) return toast("No hay fechas que pueda arreglar solo. Usa «Corregir fecha».");
+  if (!confirm(`Voy a cambiar la fecha de ${list.length} operaci${list.length === 1 ? "ón" : "ones"}:\n\n` + list.map((x) => `#${x.o.order || "—"}: ${dateTxt(x.o.at)} → ${dateTxt(x.fx.at)}`).join("\n") + "\n\nNo se borra nada. ¿Seguir?")) return;
+  try {
+    for (const x of list) await S.fb.F.updateDoc(docRef("ops", x.o.id), { at: x.fx.at, updatedAt: Date.now(), dateFixedFrom: Number.isFinite(x.o.at) ? x.o.at : null });
+    toast(`Arreglé ${list.length} fecha${list.length === 1 ? "" : "s"} ✅`, 3500);
+  } catch (e) { toast("No se pudo arreglar: " + (e.code || e.message)); }
+}
+
 // ---------- anotar / editar operación ----------
 function sheetOp(type = "venta", existing = null) {
   const ex = existing || {};
@@ -572,7 +595,12 @@ function sheetOp(type = "venta", existing = null) {
         + (i.pieces.length ? i.pieces.map((p) => `${p.closesLot ? "✅ Cierra" : "Cierra"} ${qF(p.take, 4)} USDT del lote #${p.lotN}: <b class="${p.gain >= 0 ? "green" : "red"}">${signed(p.gain, cur)}</b>`).join("<br>") : "No hay lotes abiertos en esta moneda.")
         + (i.sinLote >= 0.0001 ? `<br><span class="amber">${qF(i.sinLote, 4)} USDT quedan sin lote (compraste más de lo que vendiste).</span>` : "");
     }
-    if (o.order && others.some((x) => x.order === o.order)) el.innerHTML += `<br><span class="red">Ojo: ya tienes una operación con la orden #${esc(o.order)}.</span>`;
+    const dup = o.order ? others.find((x) => String(x.order) === String(o.order)) : null;
+    if (dup) {
+      el.innerHTML += `<br><span class="red">Ojo: ya tienes una operación con la orden #${esc(o.order)}:</span> <b>${dup.type === "venta" ? "Venta" : dup.type === "compra" ? "Compra" : esc(dup.type || "")}</b> ${qF(dup.usdt, 4)} USDT${dup.price ? ` @ ${fmtQ(dup.price, 4)}` : ""}${dup.user ? ` · ${esc(dup.user)}` : ""} · <b>${esc(dateTxt(dup.at))}</b>`
+        + `<br><button class="btn sec small" type="button" id="o-dupedit">✏️ Ver / editar esa operación</button>`;
+      const b = document.getElementById("o-dupedit"); if (b) b.onclick = () => (dup.type === "gasto" ? sheetGasto(dup.lotN, dup) : sheetOp(dup.type, dup));
+    }
   };
   document.querySelectorAll("[data-ty]").forEach((b) => (b.onclick = () => { ty = b.dataset.ty; document.querySelectorAll("[data-ty]").forEach((x) => x.classList.toggle("on", x === b)); drawFees(); prev(); }));
   document.getElementById("o-met").onchange = () => { drawFees(); prev(); };
@@ -929,7 +957,7 @@ function loadXLSX() {
     document.head.appendChild(s);
   }));
 }
-const dateTxt = (ms) => { const v = toLocalInput(ms); return `${v.slice(8, 10)}/${v.slice(5, 7)}/${v.slice(0, 4)} ${v.slice(11)}`; };
+
 function download(name, blob) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); }
 function exportRows(res) {
   return C.sortOps(S.ops).map((o) => {
@@ -1118,7 +1146,7 @@ function ocrReview(rows, text) {
     const cls = r.flags[f] ? "flag" : "";
     if (f === "type") return `<select class="in ${cls}" data-i="${i}" data-f="type"><option value="">?</option><option value="venta" ${r.type === "venta" ? "selected" : ""}>Venta</option><option value="compra" ${r.type === "compra" ? "selected" : ""}>Compra</option></select>`;
     if (f === "method") return `<select class="in ${cls}" data-i="${i}" data-f="method"><option value="">?</option>${methodOptions(r.method)}</select>`;
-    if (f === "at") return `<input class="in ${cls}" type="datetime-local" data-i="${i}" data-f="at" value="${Number.isFinite(r.at) && r.at ? toLocalInput(r.at) : ""}">`;
+    if (f === "at") return `<input class="in ${cls}" type="datetime-local" data-i="${i}" data-f="at" value="${Number.isFinite(r.at) && r.at ? toLocalInput(r.at) : ""}"><div class="note" style="margin:2px 0 0"><b>${esc(dateTxt(r.at))}</b>${r.dateFixed ? ' · <span class="amber">ajusté el año/fecha, revísala</span>' : ""}</div>`;
     if (f === "usdt" || f === "price") return `<input class="in ${cls}" inputmode="decimal" data-i="${i}" data-f="${f}" value="${r[f] != null ? esc(f === "price" && curOf(r.method) === "VES" ? fmtQ(r[f], 4) : inF(r[f])) : ""}">`;
     return `<input class="in ${cls}" data-i="${i}" data-f="${f}" value="${esc(r[f] || "")}">`;
   };
@@ -1140,7 +1168,7 @@ function ocrReview(rows, text) {
       const r = R[+el.dataset.i], f = el.dataset.f, v = el.value;
       if (f === "usdt") r.usdt = parseNum(v, "dec");
       else if (f === "price") r.price = parseNum(v, curOf(r.method) === "VES" ? "bs" : "dec");
-      else if (f === "at") r.at = fromLocalInput(v);
+      else if (f === "at") { r.at = fromLocalInput(v); r.dateFixed = false; }
       else if (f === "order") r.order = v.replace(/\D/g, "");
       else r[f] = v.trim() || (f === "user" ? "" : null);
       delete r.flags[f]; draw();
@@ -1181,6 +1209,8 @@ function bindCommon() {
       else if (a === "op") sheetOp(el.dataset.type);
       else if (a === "ocr") sheetOcr();
       else if (a === "opview") sheetOpView(el.dataset.id);
+      else if (a === "fixdates") fixDatesAuto();
+      else if (a === "fixdate1") { const o = S.ops.find((x) => x.id === el.dataset.id); if (o) (o.type === "gasto" ? sheetGasto(o.lotN, o) : sheetOp(o.type, o)); }
       else if (a === "tool") tool(el.dataset.k, el.dataset.lot);
       else if (a === "gasto") sheetGasto(el.dataset.lot);
       else if (a === "user") sheetUser(el.dataset.u);

@@ -1,5 +1,5 @@
 // Cuentas P2P — «Agregar por captura»: lectura gratis en el propio teléfono con Tesseract.js (sin claves ni servicios pagos).
-import { parseNum, caracasMs, dayKey } from "./calc.js";
+import { parseNum, caracasMs, dayKey, fixDateParts } from "./calc.js";
 
 const TESS_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
 
@@ -99,7 +99,7 @@ function analyzeBlock(lines, idxs, year, confOf) {
   const dl = row.src.at != null ? idxs.indexOf(row.src.at) : -1;
   if (dl >= 0) time = timeOf(lines[dl].replace(DATE_NUM, " "));
   for (let i = 0; i < lines.length && !time; i++) { if (/%/.test(lines[i])) continue; const t = timeOf(lines[i].replace(DATE_NUM, " ")); if (t && (/[ap]\.?\s*m/i.test(lines[i]) || dateOf(lines[i], year))) time = t; }
-  if (date) row.at = caracasMs(date.y, date.mo, date.d, time ? time.h : 12, time ? time.mi : 0);
+  if (date) { const fx = fixDateParts({ y: date.y, mo: date.mo, d: date.d, h: time ? time.h : 12, mi: time ? time.mi : 0 }); row.at = fx.at; row.dateFixed = fx.adjusted; row.dateOdd = fx.adjusted || !fx.ok; }
   row.noTime = !time;
   // números
   const all = [];
@@ -145,7 +145,7 @@ function analyzeBlock(lines, idxs, year, confOf) {
   for (const f of ["order", "type", "price", "usdt", "method", "user", "at"]) {
     const missing = f === "user" ? !row.user : f === "order" ? !row.order : row[f] == null;
     const low = !missing && confOf && row.src[f] != null && confOf(row.src[f]) < 65;
-    if (missing || low || (f === "usdt" && row.usdtFromTotal) || (f === "at" && row.noTime)) row.flags[f] = missing ? "falta" : "revisar";
+    if (missing || low || (f === "usdt" && row.usdtFromTotal) || (f === "at" && (row.noTime || row.dateOdd))) row.flags[f] = missing ? "falta" : "revisar";
   }
   return row;
 }

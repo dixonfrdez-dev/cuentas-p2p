@@ -1,5 +1,5 @@
 // Cuentas P2P — «Agregar por captura» con Gemini (Firebase AI Logic). Si falla, app.js usa el lector del teléfono (ocr.js).
-import { caracasMs } from "./calc.js";
+import { fixDateParts, dayKey } from "./calc.js";
 import { methodOf } from "./ocr.js";
 
 export const PROMPT = `Esta imagen es una captura de la app Apolo Pay, pantalla «Órdenes → Culminadas» (operaciones P2P de USDT).
@@ -18,6 +18,10 @@ Para cada orden:
 - confianza: "alta" o "baja".
 IMPORTANTE: los números usan formato venezolano: el punto separa miles y la coma es decimal (1.060,1 = 1060.1; 1,049 = 1.049; 8,35 = 8.35). Devuélvelos como números JSON normales.
 No inventes datos: si un campo no se ve, pon null. Si una orden está cortada en el borde de la captura, inclúyela con confianza "baja".`;
+
+/** El prompt con la fecha de hoy (para que no adivine el año). */
+export const promptFor = (now = Date.now()) => PROMPT + `
+Hoy es ${dayKey(now)} (hora de Venezuela). Si la captura no muestra el año, usa el año de hoy (o el anterior si la fecha quedaría en el futuro). Las fechas de Apolo se escriben día/mes (ej. 08/12 = 8 de diciembre). Devuelve fecha como "YYYY-MM-DD".`;
 
 export function buildSchema(Schema) {
   const s = (o = {}) => Schema.string(o);
@@ -58,7 +62,7 @@ const num = (v) => {
 };
 
 /** Convierte la respuesta JSON de Gemini en filas para la tabla de revisión (mismo formato que ocr.js). */
-export function mapGeminiOrders(json, { file } = {}) {
+export function mapGeminiOrders(json, { file, now = Date.now() } = {}) {
   let data = json;
   if (typeof data === "string") { try { data = JSON.parse(data.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return []; } }
   const list = Array.isArray(data) ? data : (data && Array.isArray(data.ordenes) ? data.ordenes : []);
@@ -72,9 +76,11 @@ export function mapGeminiOrders(json, { file } = {}) {
     const order = o.orden != null ? String(o.orden).replace(/\D/g, "") || null : null;
     const user = o.usuario ? String(o.usuario).trim().replace(/^@/, "") : "";
     let at = null;
-    const d = String(o.fecha || "").match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    let d = String(o.fecha || "").match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (!d) { const m = String(o.fecha || "").match(/(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2,4}))?/); if (m) { const yy = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : Number(dayKey(now).slice(0, 4)); d = [m[0], yy, +m[2], +m[1]]; } }
     const h = String(o.hora || "").match(/(\d{1,2}):(\d{2})/);
-    if (d) at = caracasMs(+d[1], +d[2], +d[3], h ? +h[1] : 12, h ? +h[2] : 0);
+    let dateFixed = false;
+    if (d) { const fx = fixDateParts({ y: +d[1], mo: +d[2], d: +d[3], h: h ? +h[1] : 12, mi: h ? +h[2] : 0 }, now); at = fx.at; dateFixed = fx.adjusted; if (fx.adjusted || !fx.ok) flags.at = true; }
     if (!type) flags.type = true;
     if (!method) flags.method = true;
     if (!(usdt > 0)) flags.usdt = true;
@@ -91,7 +97,7 @@ export function mapGeminiOrders(json, { file } = {}) {
     if (total > 0 && usdt > 0 && price > 0 && Math.abs(usdt * price - total) / total > 0.02) { flags.usdt = true; flags.price = true; }
     if (o.confianza === "baja") ["type", "usdt", "price", "method", "user", "order", "at"].forEach((f) => (flags[f] = true));
     const status = o.estado === "cancelada" ? "cancelada" : "completada";
-    return { type, usdt, price, method, user, order, at, status, flags, file };
+    return { type, usdt, price, method, user, order, at, status, flags, file, dateFixed };
   });
 }
 
@@ -126,7 +132,7 @@ export async function readWithGemini(files, { app, sdk, model: modelName }, onPr
     while (ti < tries.length) {
       try {
         const model = AI.getGenerativeModel(ai, tries[ti]);
-        const res = await model.generateContent([PROMPT, { inlineData: { mimeType: "image/jpeg", data } }]);
+        const res = await model.generateContent([promptFor(), { inlineData: { mimeType: "image/jpeg", data } }]);
         out = res.response.text(); break;
       } catch (e) { console.warn("Gemini intento", ti, tries[ti].model, e); lastErr = e; ti++; }
     }

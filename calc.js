@@ -64,6 +64,37 @@ export function inPeriod(ms, period, now = Date.now()) {
 /** Fecha/hora local de Caracas (UTC-4 fijo) → ms */
 export const caracasMs = (y, mo, d, h = 0, mi = 0) => Date.UTC(y, mo - 1, d, h + 4, mi);
 
+// ---------- arreglo de fechas (capturas sin año, día/mes invertido) ----------
+const DAY_MS = 86400e3;
+export const FIRST_OP_MS = caracasMs(2026, 12, 1);
+/** Partes de una fecha en hora de Venezuela. */
+export function partsOf(ms) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { y: +p.year, mo: +p.month, d: +p.day, h: +p.hour, mi: +p.minute };
+}
+const validDay = (y, mo, d) => mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && new Date(Date.UTC(y, mo - 1, d)).getUTCDate() === d;
+/** Si la fecha queda > 1 día en el futuro o antes de minMs (por defecto hace 60 días), prueba con el año de hoy,
+ *  el año anterior y con día/mes invertidos. Devuelve { at, adjusted, ok }. */
+export function fixDateParts({ y, mo, d, h = 12, mi = 0 }, now = Date.now(), minMs = now - 60 * DAY_MS) {
+  const ok = (ms) => Number.isFinite(ms) && ms <= now + DAY_MS && ms >= minMs;
+  const orig = validDay(y, mo, d) ? caracasMs(y, mo, d, h, mi) : NaN;
+  if (ok(orig)) return { at: orig, adjusted: false, ok: true };
+  const cy = Number(dayKey(now).slice(0, 4));
+  const cands = [[cy, mo, d], [cy - 1, mo, d]];
+  if (d <= 12 && d !== mo) cands.push([y, d, mo], [cy, d, mo], [cy - 1, d, mo]);
+  for (const [yy, mm, dd] of cands) {
+    if (!validDay(yy, mm, dd)) continue;
+    const ms = caracasMs(yy, mm, dd, h, mi);
+    if (ok(ms)) return { at: ms, adjusted: true, ok: true };
+  }
+  return { at: orig, adjusted: false, ok: false };
+}
+export const fixAt = (ms, now = Date.now(), minMs) => (Number.isFinite(ms) && ms > 0 ? fixDateParts(partsOf(ms), now, minMs) : { at: ms, adjusted: false, ok: false });
+/** Operaciones con fecha rara: sin fecha, > 1 día en el futuro o antes del 1 dic 2026. */
+export function badDateOps(ops, now = Date.now()) {
+  return ops.filter((o) => !Number.isFinite(o.at) || !(o.at > 0) || o.at > now + DAY_MS || o.at < FIRST_OP_MS);
+}
+
 // ---------- comisiones ----------
 export function apoloFeeOf(op, cfg = DEFAULT_CFG) {
   if (op.apoloFee != null && op.apoloFee !== "" && Number.isFinite(Number(op.apoloFee))) return Number(op.apoloFee);
