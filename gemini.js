@@ -110,18 +110,29 @@ export async function readWithGemini(files, { app, sdk, model: modelName }, onPr
   onProgress(0.05, "Leyendo con Gemini…");
   const AI = await import(`${sdk}/firebase-ai.js`);
   const ai = AI.getAI(app, { backend: new AI.GoogleAIBackend() });
-  const model = AI.getGenerativeModel(ai, {
-    model: modelName,
-    generationConfig: { responseMimeType: "application/json", responseSchema: buildSchema(AI.Schema), temperature: 0 },
-  });
+  // Intentos: si un modelo/config da error interno, prueba el siguiente.
+  const tries = [
+    { model: modelName, generationConfig: { responseMimeType: "application/json", responseSchema: buildSchema(AI.Schema) } },
+    { model: modelName, generationConfig: { responseMimeType: "application/json" } },
+    { model: "gemini-3.5-flash-lite", generationConfig: { responseMimeType: "application/json" } },
+    { model: "gemini-4-hydrogen" },
+  ];
+  let ti = 0, lastErr = null;
   const all = []; let text = "";
   for (let i = 0; i < files.length; i++) {
     onProgress((i + 0.3) / files.length, `Leyendo con Gemini… captura ${i + 1} de ${files.length}`);
     const data = await toJpegBase64(files[i]);
-    const res = await model.generateContent([PROMPT, { inlineData: { mimeType: "image/jpeg", data } }]);
-    const out = res.response.text();
+    let out = null;
+    while (ti < tries.length) {
+      try {
+        const model = AI.getGenerativeModel(ai, tries[ti]);
+        const res = await model.generateContent([PROMPT, { inlineData: { mimeType: "image/jpeg", data } }]);
+        out = res.response.text(); break;
+      } catch (e) { console.warn("Gemini intento", ti, tries[ti].model, e); lastErr = e; ti++; }
+    }
+    if (out == null) throw lastErr || new Error("Gemini sin respuesta");
     all.push(...mapGeminiOrders(out, { file: i + 1 }));
-    text += `\n--- captura ${i + 1} (Gemini) ---\n` + out;
+    text += `\n--- captura ${i + 1} (Gemini ${tries[ti].model}) ---\n` + out;
   }
   onProgress(1, "Listo");
   const seen = new Set();

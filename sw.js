@@ -1,5 +1,5 @@
 // Service worker de Cuentas P2P: guarda la "cáscara" para que abra rápido y sin internet.
-const CACHE = "cuentas-p2p-v3";
+const CACHE = "cuentas-p2p-v4";
 const SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./calc.js", "./ocr.js", "./gemini.js", "./firebase-config.js", "./manifest.json",
   "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png",
