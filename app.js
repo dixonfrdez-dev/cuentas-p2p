@@ -285,7 +285,7 @@ function viewSummary(res, cur) {
     ${lots.length ? lots.map((l) => lotCard(l)).join("") : `<div class="empty">No hay lotes abiertos. Cada venta abre un lote y las compras lo cierran.</div>`}
   </div>
   <div class="card glass"><h3>🧰 Herramientas</h3><div class="tools">
-    ${[["publicar", "🧮", "¿Cuánto puedo publicar?", cur !== "USD"], ["bscuadre", "🏦", "Bs que deberías tener", cur !== "USD"], ["recompra", "🎯", "Calculadora de recompra", true], ["brecha", "↔️", "Calculadora de brecha", true],
+    ${[["anuncio", "🧮", "Armador de anuncio", true], ["resumen", "🧾", "Resumen del día", true], ["proyeccion", "📈", "Proyección", true], ["publicar", "🧮", "¿Cuánto puedo publicar?", cur !== "USD"], ["bscuadre", "🏦", "Bs que deberías tener", cur !== "USD"], ["recompra", "🎯", "Calculadora de recompra", true], ["brecha", "↔️", "Calculadora de brecha", true],
       ["costo", "🧾", "Costo real por USDT", true], ["saldos", "⚖️", "Cuadre Apolo / Wally", true], ["capital", "💼", "Tu capital", true], ["stats", "📈", "Estadísticas", true], ["chart", "📉", "Gráfica del capital", true]]
       .filter((x) => x[3]).map(([k, ic, l]) => `<button class="tool" data-act="tool" data-k="${k}"><span>${ic}</span>${l}</button>`).join("")}
   </div></div>
@@ -752,10 +752,148 @@ function tool(k, lotN) {
       <div class="note">Horas en que se mueven tus órdenes</div><div class="hours">${st.horas.map((v, h) => `<div class="hb" title="${h}:00 · ${v}"><i style="height:${(v / maxH) * 100}%"></i><span>${h % 3 === 0 ? h : ""}</span></div>`).join("")}</div>`;
     };
     openSheet("📈 Estadísticas", curs.map(block).join("") || `<div class="empty">Sin datos todavía.</div>`);
+  } else if (k === "anuncio") {
+    const defMet = tabCur() === "USD" ? "wally" : "pm";
+    const lastBs = S.cuadres.bs?.banco;
+    openSheet("🧮 Armador de anuncio", `<p class="note">Pon lo que ves en Apolo y te digo cómo armar tu anuncio sin perder ni pasarte de tu saldo.</p>
+      <div class="chips" id="a-modo"><button class="chip on" data-m="compra">Comprar USDT</button><button class="chip" data-m="venta">Vender USDT</button></div>
+      <label class="f" for="a-met">Método</label><select id="a-met" class="in"><option value="pm" ${defMet === "pm" ? "selected" : ""}>Pago Móvil</option><option value="bancaribe">Bancaribe</option><option value="wally" ${defMet === "wally" ? "selected" : ""}>Wally</option><option value="zinli">Zinli</option></select>
+      <div class="two"><div id="a-rival-w"></div><div id="a-rmin-w"></div></div>
+      <div id="a-saldo-w"></div>
+      <div class="preview" id="t-out"></div>`);
+    let modo = "compra";
+    const isUSD = () => C.curOf(val("a-met")) === "USD";
+    const fields = () => {
+      const keep = (id) => document.getElementById(id)?.value || "";
+      const rv = keep("a-rival"), rm = keep("a-rmin"), sd = keep("a-saldo");
+      const mode = isUSD() ? "dec" : "bs";
+      document.getElementById("a-rival-w").innerHTML = numField("a-rival", modo === "compra" ? "Mejor comprador que ves" : "Mejor vendedor que ves", isUSD() ? "Ej: 1,012" : "Ej: 1.060,2", rv, mode);
+      document.getElementById("a-rmin-w").innerHTML = modo === "compra" ? numField("a-rmin", "Su mínimo (USDT, opcional)", "Ej: 5", rm) : "";
+      document.getElementById("a-saldo-w").innerHTML = modo === "compra" ? numField("a-saldo", isUSD() ? "Tu saldo en " + (val("a-met") === "zinli" ? "Zinli" : "Wally") + " ($)" : "Saldo real del banco (Bs)", isUSD() ? "Ej: 10" : "Ej: 7.213,10", sd || (!isUSD() ? inF(lastBs) : ""), isUSD() ? "dec" : "bs") : "";
+      wireCommas(document.getElementById("ov"));
+    };
+    const out = () => {
+      const met = val("a-met"), cur = C.curOf(met), d = cur === "USD" ? 3 : 2;
+      const P = (x) => (cur === "USD" ? fmt(x, 3) : fmt(x, 1));
+      const rival = numOf("a-rival"), rmin = numOf("a-rmin"), saldo = numOf("a-saldo");
+      const el = document.getElementById("t-out");
+      if (!(rival > 0)) { el.innerHTML = modo === "compra" ? "Escribe el precio del mejor comprador que ves en Apolo para ese método." : "Escribe el precio del mejor vendedor que ves en Apolo."; return; }
+      const r = C.armarAnuncio({ modo, method: met, rival, rivalMin: rmin > 0 ? rmin : 0, saldo: saldo > 0 ? saldo : 0 }, S.ops, res, cfg);
+      if (modo === "venta") {
+        el.innerHTML = `👉 Precio: <b>${P(r.precio)}</b> (un paso debajo del rival)<br>Total: <b>${fmt(r.total, 2)} USDT</b> (tu capital libre) · mínimo ${fmt(r.minimo, 0)}<br>`
+          + `Recibes ${money(r.recibes, cur)} · Apolo te cobra ${qF(r.fee, 4)} USDT<br>`
+          + (r.be ? `Para no perder después, recompra a ${cur === "USD" ? `<b>≤ ${fmt(r.be.usd, 3)}</b>` : `Pago Móvil <b>≤ ${fmt(r.be.pm, 2)}</b> · Bancaribe <b>≤ ${fmt(r.be.bancaribe, 2)}</b>`}` : "")
+          + (r.warn ? `<br><span class="amber">${esc(r.warn)}</span>` : "");
+        return;
+      }
+      let h = "";
+      if (r.status === "pierde") h += `<div class="card warn" style="margin:0 0 8px"><b class="red">⚠️ ${esc(r.warn)}</b></div>`;
+      else if (r.warn) h += `<span class="amber">${esc(r.warn)}</span><br>`;
+      h += `👉 Precio: <b>${P(r.precio)}</b>${r.status === "tope" ? ` <span class="amber">(tope para no perder; el rival + 1 paso pasaba de ahí)</span>` : r.status === "ok" ? " (un paso arriba del rival)" : ""}`;
+      if (r.tope != null) h += `<br><span class="muted">Para no perder en el lote #${r.limLot}: ≤ ${fmt(r.be, d)} · tope con margen ${P(r.tope)}</span>`;
+      if (r.total > 0) {
+        h += `<br>Total a publicar: <b>${fmt(r.total, 2)} USDT</b>` + (r.limitaSaldo ? ` <span class="amber">(lo limita tu saldo; faltan ${fmt(r.pendiente, 2)} por recomprar)</span>` : r.pendiente > 0 ? ` (lo que falta por recomprar)` : "");
+        h += `<br>Mínimo: <b>${String(r.minimo).replace(".", ",")} USDT</b>` + (cur === "VES" && met === "pm" ? ` · a ese mínimo el USDT te cuesta ${fmt(r.costoMin.costo, 2)} real (comisión Pago Móvil incluida)` : "");
+        h += `<br>Si te lo toman todo pagas <b>${money(r.pagar, cur)}</b>` + (r.sobra != null ? ` y te sobran <b class="${r.sobra >= 0 ? "green" : "red"}">${money(r.sobra, cur)}</b>` : ` <span class="muted">(pon tu saldo para revisar que te alcance)</span>`);
+        if (r.pieces.length) h += `<br>Ganancia estimada: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur)}</b><br><span class="muted">${r.pieces.map((p) => `${p.closes ? "✅ cierra" : "cierra"} ${qF(p.take, 2)} USDT del lote #${p.lotN}: ${signed(p.gain, cur)}`).join("<br>")}</span>`;
+      } else if (saldo > 0) h += `<br><span class="red">Tu saldo no alcanza para una orden a ese precio.</span>`;
+      el.innerHTML = h;
+    };
+    const ov = document.getElementById("ov");
+    document.querySelectorAll("#a-modo [data-m]").forEach((b) => (b.onclick = () => { modo = b.dataset.m; document.querySelectorAll("#a-modo [data-m]").forEach((x) => x.classList.toggle("on", x === b)); fields(); out(); }));
+    document.getElementById("a-met").onchange = () => { fields(); out(); };
+    ov.addEventListener("input", out); fields(); out();
+  } else if (k === "proyeccion") {
+    const p = C.proyeccion(S.ops, res, cfg);
+    const pctTxt = (x) => (x == null ? `<button class="link" data-act="tab" data-tab="ajustes" data-close>poner meta</button>` : `<b class="${x >= 100 ? "green" : "amber"}">${Math.round(x)} %</b>`);
+    openSheet("📈 Proyección", p.n ? `<p class="note">Basado en tus últimos <b>${p.n} día${p.n > 1 ? "s" : ""} con operaciones</b> (${p.dias.map((d) => dayF(d)).join(", ")}).</p>
+      <div class="kv"><span>Ganancia promedio por día</span><b>${fmt(p.avgUSDT, 3)} USDT</b></div>
+      <div class="kv"><span>· en Bs (Pago Móvil, bancos)</span><b>${signed(p.avgVES, "VES")}</b></div>
+      <div class="kv"><span>· en $ (Wally, Zinli)</span><b>${signed(p.avgUSD, "USD")}</b></div>
+      <div class="kv"><span>Capital actual</span><b>${fmt(p.capital, 2)} USDT</b></div>
+      <div class="kv"><span>Rendimiento diario</span><b>${fmt(p.rate * 100, 2)} %</b></div>
+      <h3 style="margin-top:12px">Si sigues igual…</h3>
+      <div class="kv"><span>En 7 días · sin reinvertir</span><b>+${fmt(p.p7.sin, 2)} USDT</b></div>
+      <div class="kv"><span>En 7 días · reinvirtiendo</span><b>+${fmt(p.p7.con, 2)} USDT → ${fmt(p.capital7, 2)}</b></div>
+      <div class="kv"><span>En 30 días · sin reinvertir</span><b>+${fmt(p.p30.sin, 2)} USDT</b></div>
+      <div class="kv big"><span>En 30 días · reinvirtiendo</span><b>+${fmt(p.p30.con, 2)} USDT → ${fmt(p.capital30, 2)}</b></div>
+      <div class="preview">Meta Bs: con tu promedio vas al ${pctTxt(p.metaBsPct)} de tu meta diaria.<br>Meta Cripto: vas al ${pctTxt(p.metaUsdtPct)} de tu meta diaria.</div>
+      <p class="note">Es un cálculo aproximado con tus días pasados, no una promesa: el mercado cambia y con pocos días el promedio se mueve mucho. «Reinvirtiendo» supone que cada día operas también lo que ganaste. Gastos o retiros lo bajan.</p>`
+      : `<div class="empty">Todavía no hay días con operaciones para calcular un promedio.</div>`);
+  } else if (k === "resumen") {
+    openSheet("🧾 Resumen del día", `<label class="f" for="r-day">Día</label><input id="r-day" class="in" type="date" value="${S.day || C.dayKey(Date.now())}">
+      <div id="r-card"></div>
+      <div class="two"><button class="btn sec" id="r-img">🖼️ Guardar imagen</button><button class="btn" id="r-share">📤 Compartir</button></div>
+      <a class="btn sec" id="r-wa" target="_blank" rel="noopener" style="display:block;text-align:center;margin-top:8px">💬 Mandar por WhatsApp</a>`, "wide");
+    let R = null;
+    const draw = () => {
+      const day = val("r-day") || C.dayKey(Date.now());
+      R = C.resumenDia(S.ops, res, cfg, day);
+      document.getElementById("r-card").innerHTML = `<div class="card hero" style="margin-top:10px">
+        <div class="muted">${esc(dayF(day))}</div>
+        <div class="big">${signed(R.gainVES, "VES")}</div><div class="amber" style="font-weight:700">${signed(R.gainUSD, "USD")}</div>
+        <div class="s">${R.nOps} operaciones · ${fmt(R.ventasUSDT, 2)} USDT vendidos · ${fmt(R.comprasUSDT, 2)} comprados</div>
+        ${R.metaBsPct != null ? `<div class="s">Meta Bs: ${Math.round(R.metaBsPct)} %</div>` : ""}${R.metaUsdtPct != null ? `<div class="s">Meta Cripto: ${Math.round(R.metaUsdtPct)} %</div>` : ""}</div>
+        <div class="kv"><span>Lotes cerrados</span><b>${R.cerrados.length ? R.cerrados.map((l) => `#${l.n} <span class="${l.gain >= 0 ? "green" : "red"}">${signed(l.gain, l.cur)}</span>`).join(" · ") : "—"}</b></div>
+        ${R.abiertos.map((l) => `<div class="kv"><span>Lote #${l.n} por recomprar</span><b>${fmt(l.remaining, 2)} USDT · ${l.cur === "USD" ? `≤ ${fmt(l.be.usd, 3)}` : `PM ≤ ${fmt(l.be.pm, 2)}`}</b></div>`).join("")}`;
+      document.getElementById("r-wa").href = "https://wa.me/?text=" + encodeURIComponent(C.textoResumen(R, cfg, dayF(day)));
+    };
+    const png = () => new Promise((ok) => resumenCanvas(R).toBlob(ok, "image/png"));
+    document.getElementById("r-day").onchange = draw; draw();
+    document.getElementById("r-img").onclick = async () => {
+      const b = await png(); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `resumen-p2p-${R.day}.png`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast("Imagen guardada");
+    };
+    document.getElementById("r-share").onclick = async () => {
+      const text = C.textoResumen(R, cfg, dayF(R.day));
+      try {
+        const b = await png(); const f = new File([b], `resumen-p2p-${R.day}.png`, { type: "image/png" });
+        if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], text }); return; }
+        if (navigator.share) { await navigator.share({ text }); return; }
+        await navigator.clipboard.writeText(text); toast("Resumen copiado: pégalo donde quieras");
+      } catch (e) { if (e && e.name === "AbortError") return; try { await navigator.clipboard.writeText(text); toast("Resumen copiado"); } catch { toast("No se pudo compartir; usa WhatsApp"); } }
+    };
   } else if (k === "chart") {
     const ser = C.capitalSeries(S.ops, res, cfg);
     openSheet("📉 Crecimiento del capital", ser.length ? chartSvg(ser) + `<p class="note">Capital en USDT al cierre de cada día (incluye ganancias${cfg.incluirGanancia ? "" : " — desactivado"} y resta gastos/retiros).</p>` : `<div class="empty">Sin datos todavía.</div>`);
   }
+}
+/** Dibuja el resumen del día en un canvas (sin librerías). */
+function resumenCanvas(R) {
+  const W = 1080, pad = 70, lines = [];
+  const cv = document.createElement("canvas");
+  const rows = [];
+  rows.push({ t: dayF(R.day), f: "500 40px system-ui, sans-serif", c: "#a7f3d0", h: 60 });
+  rows.push({ t: "Ganancia neta", f: "500 34px system-ui, sans-serif", c: "#d1fae5", h: 56 });
+  rows.push({ t: signed(R.gainVES, "VES"), f: "800 96px system-ui, sans-serif", c: R.gainVES >= 0 ? "#ffffff" : "#fecaca", h: 112 });
+  rows.push({ t: signed(R.gainUSD, "USD"), f: "800 60px system-ui, sans-serif", c: "#fbbf24", h: 84 });
+  rows.push({ t: `${R.nOps} operaciones · ${fmt(R.ventasUSDT, 2)} USDT vendidos · ${fmt(R.comprasUSDT, 2)} comprados`, f: "500 32px system-ui, sans-serif", c: "#d1fae5", h: 70 });
+  if (R.metaBsPct != null || R.metaUsdtPct != null) rows.push({ t: [R.metaBsPct != null ? `Meta Bs ${Math.round(R.metaBsPct)} %` : "", R.metaUsdtPct != null ? `Meta Cripto ${Math.round(R.metaUsdtPct)} %` : ""].filter(Boolean).join("   ·   "), f: "600 34px system-ui, sans-serif", c: "#fde68a", h: 70 });
+  rows.push({ t: "✅ Lotes cerrados", f: "700 40px system-ui, sans-serif", c: "#ffffff", h: 66, sep: true });
+  if (R.cerrados.length) R.cerrados.forEach((l) => rows.push({ t: `Lote #${l.n}${l.user ? " · " + l.user : ""}   ${signed(l.gain, l.cur)}`, f: "600 36px system-ui, sans-serif", c: l.gain >= 0 ? "#6ee7b7" : "#fca5a5", h: 54 }));
+  else rows.push({ t: "Ninguno", f: "500 34px system-ui, sans-serif", c: "#a7f3d0", h: 54 });
+  if (R.abiertos.length) {
+    rows.push({ t: "📦 Por recomprar", f: "700 40px system-ui, sans-serif", c: "#ffffff", h: 66, sep: true });
+    R.abiertos.forEach((l) => rows.push({ t: `Lote #${l.n}: ${fmt(l.remaining, 2)} USDT · no pasar de ${l.cur === "USD" ? fmt(l.be.usd, 3) : fmt(l.be.pm, 2) + " (PM)"}`, f: "500 34px system-ui, sans-serif", c: "#d1fae5", h: 54 }));
+  }
+  const H = pad * 2 + 110 + rows.reduce((a, r) => a + r.h + (r.sep ? 30 : 0), 0) + 60;
+  cv.width = W; cv.height = H;
+  const g = cv.getContext("2d");
+  const bg = g.createLinearGradient(0, 0, W, H); bg.addColorStop(0, "#064e3b"); bg.addColorStop(1, "#022c22");
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  const glow = g.createRadialGradient(W - 120, 120, 10, W - 120, 120, 420); glow.addColorStop(0, "rgba(245,158,11,.35)"); glow.addColorStop(1, "rgba(245,158,11,0)");
+  g.fillStyle = glow; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#fbbf24"; g.font = "800 46px system-ui, sans-serif"; g.textBaseline = "top";
+  g.fillText("₮  Cuentas P2P · Resumen del día", pad, pad);
+  let y = pad + 110;
+  for (const r of rows) {
+    if (r.sep) { g.strokeStyle = "rgba(167,243,208,.35)"; g.lineWidth = 2; g.beginPath(); g.moveTo(pad, y + 8); g.lineTo(W - pad, y + 8); g.stroke(); y += 30; }
+    g.font = r.f; g.fillStyle = r.c;
+    let t = r.t; while (g.measureText(t).width > W - 2 * pad && t.length > 4) t = t.slice(0, -2);
+    if (t !== r.t) t = t.slice(0, -1) + "…";
+    g.fillText(t, pad, y); y += r.h;
+  }
+  g.font = "500 26px system-ui, sans-serif"; g.fillStyle = "rgba(209,250,229,.6)"; g.fillText("dixonfrdez-dev.github.io/cuentas-p2p", pad, H - pad);
+  return cv;
 }
 function chartSvg(ser) {
   const W = 320, H = 170, P = 26;

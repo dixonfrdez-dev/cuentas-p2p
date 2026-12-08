@@ -298,3 +298,132 @@ export function seedOps() {
 }
 export const SEED_USERS = ["valentina_ms", "casamoneyvzl", "nelsonvf23", "danielito01", "andreavallejo071@gmail.com", "kihara", "rago55", "gatamarie"];
 export const SEED_CFG = { capitalInicial: 57.381, incluirGanancia: true, metaBs: 10000, metaUsdt: 5, bsInicial: 156 };
+
+// ---------- Armador de anuncio ----------
+const floorTo = (x, step) => Math.floor(x / step + 1e-9) * step;
+const roundD = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
+/** Armador de anuncio de compra o venta.
+ *  compra: precio = mejor comprador rival + 1 paso, con tope en el precio para no perder del lote abierto más exigente (menos margen).
+ *  venta: precio = mejor vendedor rival − 1 paso, total = capital libre. */
+export function armarAnuncio({ modo = "compra", method = "pm", rival = 0, rivalMin = 0, saldo = 0 }, ops, res, cfg = DEFAULT_CFG, now = Date.now()) {
+  const cur = curOf(method);
+  const VES = cur === "VES";
+  const step = VES ? 0.1 : 0.001, dec = VES ? 1 : 3;
+  const margin = VES ? 0.3 : 0.002;
+  const out = { modo, cur, step, warn: null, status: "ok" };
+  if (modo === "venta") {
+    const cap = capital(ops, res, cfg);
+    out.precio = rival > 0 ? roundD(rival - step, dec) : null;
+    out.total = Math.max(0, Math.floor(cap.disponible * 100) / 100);
+    out.fee = out.total * cfg.apoloPct;
+    out.recibes = out.precio ? out.total * out.precio : 0;
+    out.minimo = VES ? 5 : 2;
+    if (out.precio) out.be = { pm: breakEven(out.precio, cfg.apoloPct, cfg, "pm"), bancaribe: breakEven(out.precio, cfg.apoloPct, cfg, "bancaribe"), usd: breakEven(out.precio, cfg.apoloPct, cfg, "wally") };
+    if (!(out.total > 0)) { out.status = "sin"; out.warn = "No tienes USDT libres: todo tu capital está en lotes abiertos por recomprar."; }
+    return out;
+  }
+  // compra
+  const open = res.lots.filter((l) => !l.closed && l.cur === cur && l.remaining > EPS).sort((a, b) => a.n - b.n);
+  const beOf = (l) => { const b = lotBreakEven(l, cfg); return VES ? (method === "pm" ? b.pm : b.bancaribe) : b.usd; };
+  let limLot = null, be = Infinity;
+  for (const l of open) { const v = beOf(l); if (v < be) { be = v; limLot = l; } }
+  out.pendiente = open.reduce((a, l) => a + l.remaining, 0);
+  out.lotes = open.map((l) => ({ n: l.n, remaining: l.remaining, be: beOf(l) }));
+  out.be = Number.isFinite(be) ? be : null;
+  out.limLot = limLot ? limLot.n : null;
+  const tope = out.be != null ? floorTo(out.be - margin, step) : null;
+  out.tope = tope != null ? roundD(tope, dec) : null;
+  let precio = rival > 0 ? roundD(rival + step, dec) : null;
+  if (precio != null && out.tope != null && precio > out.tope) {
+    if (rival >= out.tope) { out.status = "pierde"; out.warn = `A ese precio pierdes en el lote #${out.limLot}: no subas de ${fmt(out.tope, dec)}. Quédate en el tope o espera a que el rival baje.`; }
+    else out.status = "tope";
+    precio = out.tope;
+  }
+  if (precio == null && out.tope != null) precio = out.tope;
+  out.precio = precio;
+  if (!open.length) { out.status = "sinlotes"; out.warn = "No tienes lotes abiertos en esta moneda: esta compra no cerraría nada (no hay ganancia que calcular)."; }
+  if (!(precio > 0)) return out;
+  // total a publicar
+  const pm = method === "pm";
+  let max = Infinity;
+  if (saldo > 0) {
+    max = pm ? Math.min(saldo / (precio * (1 + cfg.pmPct)), (saldo - cfg.pmMin) / precio) : saldo / precio;
+    max = Math.max(0, Math.floor(max * 0.99 * 100) / 100);
+  }
+  out.maxSaldo = Number.isFinite(max) ? max : null;
+  const pend2 = Math.round(out.pendiente * 100) / 100;
+  out.total = open.length ? Math.min(pend2, max) : (Number.isFinite(max) ? max : 0);
+  out.limitaSaldo = Number.isFinite(max) && max < pend2 - EPS;
+  out.pagar = out.total * precio + (pm ? pmFee(out.total * precio, cfg) : 0);
+  out.sobra = saldo > 0 ? saldo - out.pagar : null;
+  // mínimo sugerido
+  let floorQ = VES ? (pm ? Math.ceil((cfg.pmMin / (0.006 * precio)) * 2) / 2 : 1) : 1;
+  let m = VES ? 5 : 2;
+  if (rivalMin > 0 && rivalMin <= m) m = Math.max(floorQ, Math.floor((rivalMin - (VES ? 0.5 : 0.5)) * 2) / 2);
+  if (out.total > 0) m = Math.min(m, Math.floor(out.total * 100) / 100);
+  out.minimo = m;
+  out.minFloor = floorQ;
+  out.costoMin = costoReal({ price: precio, method, q: m }, cfg);
+  // ganancia estimada si se llena todo
+  if (out.total > 0) {
+    const sim = computeLots([...ops, { id: "__ad", type: "compra", usdt: out.total, price: precio, method, at: now }], cfg);
+    const i = sim.info.__ad;
+    out.pieces = i.pieces.map((p) => ({ lotN: p.lotN, take: p.take, gain: p.gain, closes: p.closesLot }));
+    out.gain = i.pieces.reduce((a, p) => a + p.gain, 0);
+  } else { out.pieces = []; out.gain = 0; }
+  return out;
+}
+
+// ---------- Proyección ----------
+/** Ganancia diaria promedio (últimos 7 días con actividad) y proyección a 7 y 30 días. */
+export function proyeccion(ops, res, cfg = DEFAULT_CFG, now = Date.now()) {
+  const today = dayKey(now);
+  const days = new Map();
+  const get = (k) => days.get(k) || days.set(k, { usdt: 0, ves: 0, usd: 0 }).get(k);
+  for (const op of ops) if ((op.type === "venta" || op.type === "compra") && dayKey(op.at) <= today) get(dayKey(op.at));
+  for (const r of res.realized) {
+    const k = dayKey(r.at); if (k > today) continue;
+    const d = get(k);
+    if (r.cur === "USD") { d.usd += r.gain; d.usdt += r.gain; } else { d.ves += r.gain; d.usdt += r.ps > 0 ? r.gain / r.ps : 0; }
+  }
+  const keys = [...days.keys()].sort().reverse().slice(0, 7);
+  const n = keys.length;
+  const sum = (f) => keys.reduce((a, k) => a + days.get(k)[f], 0);
+  const avgUSDT = n ? sum("usdt") / n : 0, avgVES = n ? sum("ves") / n : 0, avgUSD = n ? sum("usd") / n : 0;
+  const cap = capital(ops, res, cfg).total;
+  const rate = cap > 0 ? avgUSDT / cap : 0;
+  const comp = (d) => (cap > 0 ? cap * ((1 + rate) ** d - 1) : avgUSDT * d);
+  return {
+    n, dias: keys.slice().sort(), avgUSDT, avgVES, avgUSD, capital: cap, rate,
+    p7: { sin: avgUSDT * 7, con: comp(7) }, p30: { sin: avgUSDT * 30, con: comp(30) },
+    capital7: cap + comp(7), capital30: cap + comp(30),
+    metaBsPct: cfg.metaBs > 0 ? (avgVES / cfg.metaBs) * 100 : null,
+    metaUsdtPct: cfg.metaUsdt > 0 ? (avgUSD / cfg.metaUsdt) * 100 : null,
+  };
+}
+
+// ---------- Resumen del día ----------
+export function resumenDia(ops, res, cfg = DEFAULT_CFG, day = dayKey(Date.now())) {
+  const t = periodTotals(ops, res, day);
+  const byCompra = res.cfgDia === "compra";
+  const cerrados = res.lots.filter((l) => l.closedAt && l.pieces.length && dayKey(byCompra ? l.closedAt : l.openedAt) === day)
+    .map((l) => ({ n: l.n, cur: l.cur, gain: l.gain, usdt: l.usdt, user: l.user }));
+  const ganDia = new Map();
+  for (const r of res.realized) if (dayKey(r.at) === day) ganDia.set(r.lotN, (ganDia.get(r.lotN) || 0) + r.gain);
+  const abiertos = res.lots.filter((l) => !l.closed && l.remaining > EPS).map((l) => ({ n: l.n, cur: l.cur, remaining: l.remaining, ps: l.ps, be: lotBreakEven(l, cfg), user: l.user }));
+  return {
+    day, ...t, cerrados, abiertos, ganDia: [...ganDia.entries()].map(([n, g]) => ({ n, gain: g })),
+    metaBsPct: cfg.metaBs > 0 ? (t.gainVES / cfg.metaBs) * 100 : null,
+    metaUsdtPct: cfg.metaUsdt > 0 ? (t.gainUSD / cfg.metaUsdt) * 100 : null,
+  };
+}
+/** Texto del resumen para compartir (WhatsApp, etc.). */
+export function textoResumen(r, cfg = DEFAULT_CFG, dayLabel = r.day) {
+  const L = [`🧾 Resumen P2P · ${dayLabel}`, `Ganancia neta: ${signed(r.gainVES, "VES")} · ${signed(r.gainUSD, "USD")}`,
+    `${r.nOps} operaciones · ${fmtQ(r.ventasUSDT, 2)} USDT vendidos · ${fmtQ(r.comprasUSDT, 2)} USDT comprados`];
+  if (r.cerrados.length) L.push("✅ Lotes cerrados: " + r.cerrados.map((l) => `#${l.n} ${signed(l.gain, l.cur)}`).join(" · "));
+  if (r.abiertos.length) L.push("📦 Por recomprar: " + r.abiertos.map((l) => `#${l.n} ${fmtQ(l.remaining, 2)} USDT (no pasar de ${l.cur === "USD" ? fmt(l.be.usd, 3) : fmt(l.be.pm, 2) + " PM"})`).join(" · "));
+  if (r.metaBsPct != null) L.push(`Meta Bs: ${Math.round(r.metaBsPct)} %`);
+  if (r.metaUsdtPct != null) L.push(`Meta Cripto: ${Math.round(r.metaUsdtPct)} %`);
+  return L.join("\n");
+}
