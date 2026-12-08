@@ -1,7 +1,7 @@
 // Service worker de Cuentas P2P: guarda la "cáscara" para que abra rápido y sin internet.
-const CACHE = "cuentas-p2p-v1";
+const CACHE = "cuentas-p2p-v2";
 const SHELL = [
-  "./", "./index.html", "./styles.css", "./app.js", "./calc.js", "./ocr.js", "./firebase-config.js", "./manifest.json",
+  "./", "./index.html", "./styles.css", "./app.js", "./calc.js", "./ocr.js", "./gemini.js", "./firebase-config.js", "./manifest.json",
   "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png",
 ];
 self.addEventListener("install", (e) => {
@@ -16,7 +16,7 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   const sameOrigin = url.origin === self.location.origin;
-  const sdk = url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/");
+  const sdk = false; // SDK de Firebase, Google APIs y Gemini: siempre directo a la red
   const inScope = sameOrigin && url.pathname.startsWith(new URL(self.registration.scope).pathname);
   // Tesseract, SheetJS (jsdelivr), Firestore y Auth van directo a la red (el navegador los guarda por su cuenta)
   if (!(inScope || sdk)) return;

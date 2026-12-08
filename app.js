@@ -1,10 +1,11 @@
 // Cuentas P2P — PWA con Firebase (Auth + Firestore). Datos en p2pUsers/{uid}/...
-import { firebaseConfig } from "./firebase-config.js";
+import { firebaseConfig, RECAPTCHA_SITE_KEY, GEMINI_MODEL } from "./firebase-config.js";
 import * as C from "./calc.js";
 import { parseApoloText, methodOf } from "./ocr.js";
 
 const OWNER_EMAIL = "dixonfrdez@gmail.com";
-const SDK = "https://www.gstatic.com/firebasejs/10.14.1";
+const SDK = "https://www.gstatic.com/firebasejs/13.4.0";
+const GEMINI_ON = !!RECAPTCHA_SITE_KEY && !/PENDIENTE/.test(RECAPTCHA_SITE_KEY);
 const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
 const ROOT = "p2pUsers";
 
@@ -88,11 +89,20 @@ async function boot() {
   try {
     const [appMod, authMod, fsMod] = await Promise.all([import(`${SDK}/firebase-app.js`), import(`${SDK}/firebase-auth.js`), import(`${SDK}/firebase-firestore.js`)]);
     const app = appMod.initializeApp(firebaseConfig, "cuentas-p2p");
+    // App Check primero (protege el cupo de Gemini). Si no hay clave, la captura usa el lector del teléfono.
+    let appCheckOk = false;
+    if (GEMINI_ON) {
+      try {
+        const acMod = await import(`${SDK}/firebase-app-check.js`);
+        acMod.initializeAppCheck(app, { provider: new acMod.ReCaptchaEnterpriseProvider(RECAPTCHA_SITE_KEY), isTokenAutoRefreshEnabled: true });
+        appCheckOk = true;
+      } catch (e) { console.warn("App Check no disponible", e); }
+    }
     const auth = authMod.getAuth(app); auth.languageCode = "es";
     let db;
     try { db = fsMod.initializeFirestore(app, { localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }) }); }
     catch { db = fsMod.getFirestore(app); }
-    S.fb = { auth, db, A: authMod, F: fsMod };
+    S.fb = { app, auth, db, A: authMod, F: fsMod, gemini: appCheckOk };
     authMod.onAuthStateChanged(auth, onUser);
   } catch (e) {
     console.error(e);
@@ -934,8 +944,9 @@ async function seedMine() {
 
 // ---------- Agregar por captura (lector gratis en el teléfono) ----------
 function sheetOcr() {
-  openSheet("📷 Agregar por captura", `<p class="note">Elige una o varias capturas de Apolo en <b>Órdenes → Culminadas</b>. La lectura se hace aquí mismo en tu teléfono, gratis (la primera vez descarga el lector, ~15 MB, necesita internet).</p>
-    <div class="warnline">⚠️ El lector se puede equivocar. <b>Revisa los datos antes de guardar.</b></div>
+  const useG = !!(S.fb && S.fb.gemini);
+  openSheet("📷 Agregar por captura", `<p class="note">Elige una o varias capturas de Apolo en <b>Órdenes → Culminadas</b>. ${useG ? "Las lee <b>Gemini</b> (necesita internet)." : "La lectura se hace aquí mismo en tu teléfono, gratis (la primera vez descarga el lector, ~15 MB, necesita internet)."}</p>
+    <div class="warnline">⚠️ ${useG ? "Gemini casi no se equivoca, pero" : "El lector se puede equivocar."} <b>Revisa los datos antes de guardar.</b></div>
     <input id="ocr-file" type="file" class="in" accept="image/*" multiple>
     <div id="ocr-prog" class="hidden"><div class="note" id="ocr-msg">…</div><div class="bar"><i id="ocr-bar" style="width:0%"></i></div></div>
     <div id="ocr-out"></div>`, "wide");
@@ -945,8 +956,15 @@ function sheetOcr() {
     prog.classList.remove("hidden"); out.innerHTML = "";
     const onP = (p, msg) => { const m = document.getElementById("ocr-msg"), b = document.getElementById("ocr-bar"); if (m) m.textContent = msg; if (b) b.style.width = Math.round(p * 100) + "%"; };
     try {
-      const { readScreenshots } = await import("./ocr.js");
-      const { rows, text } = await readScreenshots(files, onP);
+      let res = null;
+      if (useG) {
+        try {
+          const { readWithGemini } = await import("./gemini.js");
+          res = await readWithGemini(files, { app: S.fb.app, sdk: SDK, model: GEMINI_MODEL }, onP);
+        } catch (gerr) { console.warn("Gemini falló", gerr); toast("Gemini no disponible, usando lectura del teléfono", 3500); res = null; }
+      }
+      if (!res) { const { readScreenshots } = await import("./ocr.js"); res = await readScreenshots(files, onP); }
+      const { rows, text } = res;
       prog.classList.add("hidden");
       ocrReview(rows, text);
     } catch (er) { prog.classList.add("hidden"); out.innerHTML = `<div class="err">No pude leer las capturas: ${esc(er.message || er)}</div>`; }
