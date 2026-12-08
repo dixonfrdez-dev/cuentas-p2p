@@ -961,7 +961,7 @@ function sheetOcr() {
         try {
           const { readWithGemini } = await import("./gemini.js");
           res = await readWithGemini(files, { app: S.fb.app, sdk: SDK, model: GEMINI_MODEL }, onP);
-        } catch (gerr) { console.warn("Gemini falló", gerr); toast("Gemini no disponible, usando lectura del teléfono", 3500); res = null; }
+        } catch (gerr) { console.warn("Gemini falló", gerr); const em = String((gerr && (gerr.code || "")) + " " + ((gerr && gerr.message) || gerr)).slice(0, 300); toast("Gemini no disponible, usando lectura del teléfono", 3500); try { out.insertAdjacentHTML("beforebegin", `<p class="note" id="gem-err" style="color:#fbbf24;word-break:break-word">Detalle del error de Gemini: ${esc(em)}</p>`); } catch {} res = null; }
       }
       if (!res) { const { readScreenshots } = await import("./ocr.js"); res = await readScreenshots(files, onP); }
       const { rows, text } = res;
