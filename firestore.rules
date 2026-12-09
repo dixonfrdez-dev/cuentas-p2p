@@ -47,6 +47,10 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if isAdmin();
     }
+    match /config/pagoBodega {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
 
     // Lista de admins: solo un admin la puede leer; nadie la cambia desde la app
     // (se crea a mano en la consola de Firebase).
@@ -114,6 +118,38 @@ service cloud.firestore {
         allow read: if isApprovedP2P(uid);
         allow write: if isApprovedP2P(uid)
           && (isOwner() || planOk(get(/databases/$(database)/documents/p2pUsers/$(uid)).data));
+      }
+    }
+
+    // ================= Mi Bodega (app aparte, mismo proyecto) =================
+    function isApprovedBodega(uid) {
+      return signedIn() && request.auth.uid == uid
+        && (isOwner() || get(/databases/$(database)/documents/bodegaUsers/$(uid)).data.status == 'aprobado');
+    }
+
+    // Perfil de cada usuario de Mi Bodega
+    match /bodegaUsers/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+
+      allow create: if signedIn() && request.auth.uid == uid
+        && (request.resource.data.status == 'pendiente'
+            || (isOwner() && request.resource.data.status == 'aprobado'))
+        && request.resource.data.email == myEmail()
+        && request.resource.data.keys().hasOnly(['email', 'name', 'status', 'createdAt', 'lastLoginAt']);
+
+      // El usuario actualiza su nombre / último ingreso, nunca su estado ni su plan.
+      allow update: if isAdmin()
+        || (signedIn() && request.auth.uid == uid
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt', 'reviewedAt', 'trialEnds', 'paidUntil', 'approvedAt', 'planChangedAt', 'free', 'precio']));
+
+      allow delete: if isAdmin();
+
+      // Productos, ventas, clientes, abonos, compras, proveedores, gastos, cierres y ajustes:
+      // cada quien solo los suyos y solo si está aprobado. Escribir además pide prueba o suscripción vigente.
+      match /{coleccion}/{docId} {
+        allow read: if isApprovedBodega(uid);
+        allow write: if isApprovedBodega(uid)
+          && (isOwner() || planOk(get(/databases/$(database)/documents/bodegaUsers/$(uid)).data));
       }
     }
 
