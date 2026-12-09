@@ -18,6 +18,7 @@ export const tsMs = (v) => {
 // kind: owner | paid | trial | expired
 export function planState(p, now = Date.now(), owner = false) {
   if (owner) return { kind: "owner", active: true };
+  if (p && p.free === true) return { kind: "free", active: true };
   const paid = tsMs(p?.paidUntil);
   if (paid && paid > now) return { kind: "paid", active: true, until: paid, daysLeft: Math.ceil((paid - now) / DAY) };
   const hasTrial = !!p && Object.prototype.hasOwnProperty.call(p, "trialEnds") && p.trialEnds != null;

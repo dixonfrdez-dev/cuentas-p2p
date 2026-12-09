@@ -268,13 +268,14 @@ function planPill(x) {
   if ((x.email || "").toLowerCase() === OWNER_EMAIL) return `<span class="tag g">Dueño · gratis</span>`;
   if ((x.status || "pendiente") !== "aprobado") return "";
   const p = P.planState(x, Date.now(), false);
+  if (p.kind === "free") return `<span class="tag g">💝 Gratis siempre</span>`;
   if (p.kind === "paid") return `<span class="tag g">Pagado hasta ${esc(dayOnly(p.until))}</span>`;
   if (p.kind === "trial") return `<span class="tag a">Prueba hasta ${esc(dayOnly(p.until))}</span>`;
   return `<span class="tag r">Vencido${p.until ? " " + esc(dayOnly(p.until)) : ""}</span>`;
 }
 function planBtns(x) {
   if ((x.email || "").toLowerCase() === OWNER_EMAIL || (x.status || "pendiente") !== "aprobado") return "";
-  return `<button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="1">+1 mes</button><button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="3">+3 meses</button><button class="btn red-b small" data-act="plan" data-id="${esc(x.id)}" data-m="0">Quitar</button>`;
+  return `<button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="1">+1 mes</button><button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="3">+3 meses</button><button class="btn red-b small" data-act="plan" data-id="${esc(x.id)}" data-m="0">Quitar</button><button class="btn sec small" data-act="plan" data-id="${esc(x.id)}" data-m="-1">${x.free === true ? "Quitar gratis" : "💝 Gratis siempre"}</button>`;
 }
 function cobroCard() {
   const pg = S.pago || P.cleanPago(null);
@@ -301,6 +302,13 @@ async function changePlan(id, months) {
   const x = S.adminUsers.find((u) => u.id === id); if (!x) return;
   const { F } = S.fb; const now = Date.now();
   let upd;
+  if (months === -1) {
+    const on = x.free !== true;
+    if (!on && !confirm(`¿Quitarle el acceso gratis a ${x.name || x.email}? Pasará a prueba/pagado normal.`)) return;
+    try { await F.updateDoc(F.doc(S.fb.db, ROOT, id), { free: on, planChangedAt: F.serverTimestamp() }); toast(on ? "💝 Gratis para siempre ✅" : "Gratis quitado"); }
+    catch (e) { toast("No se pudo: " + (e.code || e.message)); }
+    return;
+  }
   if (months > 0) {
     const cur = P.planState(x, now, false);
     const base = cur.kind === "paid" ? cur.until : now;

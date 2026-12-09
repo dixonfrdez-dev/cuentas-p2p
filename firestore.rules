@@ -30,7 +30,8 @@ service cloud.firestore {
     // Sin trialEnds (usuarios de antes del cobro): prueba hasta el 16 dic 2026 00:00 Caracas
     // o 7 días desde que se registró, lo que sea más tarde.
     function planOk(d) {
-      return d.get('paidUntil', timestamp.value(0)) > request.time
+      return d.get('free', false) == true
+        || d.get('paidUntil', timestamp.value(0)) > request.time
         || ('trialEnds' in d && d.trialEnds > request.time)
         || (!('trialEnds' in d)
             && (request.time < timestamp.value(1797393600000)
@@ -70,7 +71,7 @@ service cloud.firestore {
       // Solo un admin cambia el estado (aprobar / bloquear).
       allow update: if isAdmin()
         || (signedIn() && request.auth.uid == uid
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt', 'trialEnds', 'paidUntil', 'approvedAt', 'planChangedAt']));
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt', 'trialEnds', 'paidUntil', 'approvedAt', 'planChangedAt', 'free']));
 
       allow delete: if isAdmin();
 
@@ -103,7 +104,7 @@ service cloud.firestore {
       // El usuario actualiza su nombre / último ingreso, nunca su estado.
       allow update: if isAdmin()
         || (signedIn() && request.auth.uid == uid
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt', 'reviewedAt', 'trialEnds', 'paidUntil', 'approvedAt', 'planChangedAt']));
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'email', 'createdAt', 'reviewedAt', 'trialEnds', 'paidUntil', 'approvedAt', 'planChangedAt', 'free']));
 
       allow delete: if isAdmin();
 
