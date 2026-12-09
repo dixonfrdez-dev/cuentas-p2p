@@ -2,12 +2,15 @@
 import { firebaseConfig, RECAPTCHA_SITE_KEY, GEMINI_MODEL } from "./firebase-config.js";
 import * as C from "./calc.js";
 import { parseApoloText, methodOf } from "./ocr.js";
+import * as P from "./plan.js";
 
 const OWNER_EMAIL = "dixonfrdez@gmail.com";
 const SDK = "https://www.gstatic.com/firebasejs/13.4.0";
 const GEMINI_ON = !!RECAPTCHA_SITE_KEY && !/PENDIENTE/.test(RECAPTCHA_SITE_KEY);
 const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
 const ROOT = "p2pUsers";
+const PAGO_DOC = "pagoP2P";
+const APP_NAME = "Cuentas P2P";
 
 const $app = document.getElementById("app");
 const $modal = document.getElementById("modal-root");
@@ -133,9 +136,11 @@ async function onUser(user) {
   }
   if (email === OWNER_EMAIL) S.isAdmin = true;
   else { try { S.isAdmin = (await F.getDoc(F.doc(db, "config", "admins"))).exists(); } catch { S.isAdmin = false; } }
+  S.pago = P.cleanPago(null);
+  S.unsub.push(F.onSnapshot(F.doc(db, "config", PAGO_DOC), (s) => { S.pago = P.cleanPago(s.data()); scheduleRender(); }, () => {}));
   S.unsub.push(F.onSnapshot(ref, (s) => {
     const before = S.profile?.status; S.profile = s.data() || S.profile;
-    if (before !== S.profile?.status) { startDataIfAllowed(); render(); }
+    if (before !== S.profile?.status) { startDataIfAllowed(); render(); } else scheduleRender();
   }, () => {}));
   startDataIfAllowed();
   render();
@@ -223,6 +228,91 @@ function renderWaiting() {
   bindCommon();
 }
 
+// ---------- suscripción (prueba / pagado) ----------
+const plan = () => P.planState(S.profile, Date.now(), isOwner());
+const readOnly = () => canUse() && !plan().active;
+const dayOnly = (ms) => new Intl.DateTimeFormat("es-VE", { timeZone: TZ, day: "2-digit", month: "short", year: "numeric" }).format(new Date(ms));
+const priceTxt = () => `$${fmt(S.pago?.price ?? 2, 2)}/mes`;
+function payInfoHtml() {
+  const pg = S.pago || P.cleanPago(null);
+  const msg = `Hola, ya pagué la suscripción de ${APP_NAME} (${priceTxt()}). Mi correo en la app: ${S.user?.email || ""}. Te mando el comprobante.`;
+  const wa = P.waLink(pg.whatsapp, msg);
+  return `<div class="pay-price">${esc(priceTxt())}</div>
+    ${pg.methods.trim() ? `<div class="pay-methods">${esc(pg.methods)}</div>` : `<p class="note">Pídele los datos de pago al administrador.</p>`}
+    ${wa ? `<a class="btn" href="${esc(wa)}" target="_blank" rel="noopener">✅ Ya pagué — mandar comprobante por WhatsApp</a>` : ""}
+    <p class="note">Cuando el administrador confirme tu pago, la app se activa sola.</p>`;
+}
+function planBar() {
+  const p = plan();
+  if (p.kind === "owner" || !canUse()) return "";
+  if (p.kind === "expired") return `<div class="card glass plan-exp"><div class="em">⏰</div>
+    <h2>${p.wasPaid ? "Tu suscripción venció" : "Tu prueba terminó"}</h2>
+    <p class="note">Tus datos siguen guardados: puedes verlos y bajar tu respaldo. Para seguir anotando, paga la suscripción:</p>
+    ${payInfoHtml()}
+    <div class="two"><button class="btn sec" data-act="export-xlsx">⬇️ Excel</button><button class="btn sec" data-act="export-json">⬇️ JSON</button></div></div>`;
+  if (p.kind === "trial") return `<button class="plan-bar" data-act="pago">🎁 Te queda${p.daysLeft === 1 ? "" : "n"} <b>${p.daysLeft} día${p.daysLeft === 1 ? "" : "s"}</b> de prueba gratis · Ver precio</button>`;
+  if (p.kind === "paid" && p.daysLeft <= 3) return `<button class="plan-bar" data-act="pago">⏳ Tu suscripción vence en <b>${p.daysLeft} día${p.daysLeft === 1 ? "" : "s"}</b> · Renovar</button>`;
+  return "";
+}
+function sheetPago() {
+  const p = plan();
+  const head = p.kind === "trial" ? `<p class="note">Prueba gratis hasta el <b>${esc(dayOnly(p.until))}</b>. Después cuesta:</p>`
+    : p.kind === "paid" ? `<p class="note">Pagado hasta el <b>${esc(dayOnly(p.until))}</b>. Para renovar:</p>`
+    : `<p class="note">${p.wasPaid ? "Tu suscripción venció" : "Tu prueba terminó"}. Puedes ver tus datos, pero para anotar necesitas pagar:</p>`;
+  openSheet("💳 Suscripción", head + payInfoHtml() + `<button class="btn sec" data-close>Cerrar</button>`);
+}
+// acciones que guardan datos: si la prueba/suscripción venció, se muestra el cobro
+const WRITE_ACTS = new Set(["op", "ocr", "gasto", "import", "seed", "fixdates", "fixdate1", "user"]);
+// admin: estado del plan de cada usuario + ajustes de cobro
+function planPill(x) {
+  if ((x.email || "").toLowerCase() === OWNER_EMAIL) return `<span class="tag g">Dueño · gratis</span>`;
+  if ((x.status || "pendiente") !== "aprobado") return "";
+  const p = P.planState(x, Date.now(), false);
+  if (p.kind === "paid") return `<span class="tag g">Pagado hasta ${esc(dayOnly(p.until))}</span>`;
+  if (p.kind === "trial") return `<span class="tag a">Prueba hasta ${esc(dayOnly(p.until))}</span>`;
+  return `<span class="tag r">Vencido${p.until ? " " + esc(dayOnly(p.until)) : ""}</span>`;
+}
+function planBtns(x) {
+  if ((x.email || "").toLowerCase() === OWNER_EMAIL || (x.status || "pendiente") !== "aprobado") return "";
+  return `<button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="1">+1 mes</button><button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="3">+3 meses</button><button class="btn red-b small" data-act="plan" data-id="${esc(x.id)}" data-m="0">Quitar</button>`;
+}
+function cobroCard() {
+  const pg = S.pago || P.cleanPago(null);
+  return `<div class="card glass"><h2>💳 Ajustes de cobro</h2>
+    ${numField("pg-price", "Precio por mes (USD)", "2", String(pg.price).replace(".", ","))}
+    <label class="f" for="pg-methods">Cómo te pagan (lo ve quien tiene que pagar)</label>
+    <textarea id="pg-methods" class="in" rows="4" placeholder="Escribe aquí tus datos de pago">${esc(pg.methods)}</textarea>
+    <label class="f" for="pg-wa">Tu WhatsApp para recibir comprobantes</label>
+    <input id="pg-wa" class="in" type="tel" inputmode="tel" placeholder="Ej: 0414-0000000" value="${esc(pg.whatsapp)}">
+    <div class="err" id="pg-err"></div>
+    <button class="btn" id="pg-save">Guardar ajustes de cobro</button>
+    <p class="note">Usuarios nuevos: ${P.TRIAL_DAYS} días gratis desde que los apruebas. Los que ya estaban: prueba hasta el ${esc(dayOnly(P.LEGACY_END_MS - 1))}. Tú (dueño) nunca pagas.</p></div>`;
+}
+async function savePago() {
+  const err = document.getElementById("pg-err");
+  const price = parseNum(val("pg-price"), "dec");
+  if (!(price > 0)) { err.textContent = "Pon un precio válido."; return; }
+  try {
+    await S.fb.F.setDoc(S.fb.F.doc(S.fb.db, "config", PAGO_DOC), { price, methods: val("pg-methods").trim(), whatsapp: val("pg-wa").trim(), updatedAt: S.fb.F.serverTimestamp() });
+    toast("Ajustes de cobro guardados ✅");
+  } catch (e) { err.textContent = "No se pudo guardar: " + (e.code || e.message); }
+}
+async function changePlan(id, months) {
+  const x = S.adminUsers.find((u) => u.id === id); if (!x) return;
+  const { F } = S.fb; const now = Date.now();
+  let upd;
+  if (months > 0) {
+    const cur = P.planState(x, now, false);
+    const base = cur.kind === "paid" ? cur.until : now;
+    upd = { paidUntil: F.Timestamp.fromMillis(P.extendPaid(base, months, now)) };
+  } else {
+    if (!confirm(`¿Quitarle el acceso pagado/prueba a ${x.name || x.email}? Podrá ver sus datos pero no anotar.`)) return;
+    upd = { paidUntil: F.Timestamp.fromMillis(now), trialEnds: F.Timestamp.fromMillis(now) };
+  }
+  try { await F.updateDoc(F.doc(S.fb.db, ROOT, id), { ...upd, planChangedAt: F.serverTimestamp() }); toast(months > 0 ? `+${months} mes${months > 1 ? "es" : ""} ✅` : "Acceso quitado"); }
+  catch (e) { toast("No se pudo: " + (e.code || e.message)); }
+}
+
 // ---------- pantalla principal ----------
 const TABS = [["dash", "📊", "Dashboard"], ["ves", "🇻🇪", "Resumen VES"], ["usd", "💵", "Operaciones USD"], ["ratings", "⭐", "Ratings"], ["ajustes", "⚙️", "Ajustes"]];
 const tabCur = () => (S.tab === "ves" ? "VES" : S.tab === "usd" ? "USD" : null);
@@ -244,6 +334,7 @@ function render() {
       <button class="icon-btn" data-act="calendar" aria-label="Calendario">📅</button>
       <button class="btn sec small" data-act="logout">Salir</button></div></div>
     ${!S.ready ? `<div class="note center">Cargando tus datos…</div>` : ""}
+    ${S.tab !== "admin" ? planBar() : ""}
     ${body}
   </div>
   <nav class="tabs">${TABS.map(([k, ic, l]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-act="tab" data-tab="${k}"><span class="ic">${ic}</span><span class="tl">${l}</span></button>`).join("")}</nav>`;
@@ -430,6 +521,7 @@ function viewAjustes(res) {
     <p class="note">Sesión: ${esc(S.user.email)}</p><button class="btn sec" data-act="logout">Cerrar sesión</button></div>`;
 }
 async function saveAjustes() {
+  if (readOnly()) { sheetPago(); return; }
   const err = document.getElementById("s-err");
   const n = (id, mode) => parseNum(val(id), mode);
   const patch = {
@@ -450,6 +542,7 @@ function viewAdmin() {
   const pend = u.filter((x) => (x.status || "pendiente") === "pendiente").length;
   const d = (v) => { const ms = tsToMs(v); return ms ? whenF(ms) : "—"; };
   return `<div class="card hero"><div class="label">Panel de administrador · Cuentas P2P</div><div class="big">${u.length} usuario${u.length === 1 ? "" : "s"}</div><div class="sub">${pend} esperando aprobación</div></div>
+  ${cobroCard()}
   <div class="card glass"><h2>👑 Quién entra a tu app</h2>
   ${u.length ? u.map((x) => {
     const me = x.id === S.user.uid, st = x.status || "pendiente";
@@ -461,7 +554,8 @@ function viewAdmin() {
     }
     return `<div class="admin-user"><div class="hrow"><div><b>${esc(x.name || "(sin nombre)")}</b> ${me ? '<span class="tag g">TÚ</span>' : ""}<div class="om" style="word-break:break-all">${esc(x.email || "")}</div></div>
       <span class="status-pill st-${esc(st)}">${esc(st)}</span></div>
-      <div class="om">Registrado: ${d(x.createdAt)} · Último ingreso: ${d(x.lastLoginAt)}</div>${btns ? `<div class="lbtns">${btns}</div>` : ""}</div>`;
+      <div class="om">Registrado: ${d(x.createdAt)} · Último ingreso: ${d(x.lastLoginAt)}</div>
+      ${planPill(x) ? `<div class="om">${planPill(x)}</div>` : ""}${btns || planBtns(x) ? `<div class="lbtns">${btns}${planBtns(x)}</div>` : ""}</div>`;
   }).join("") : `<div class="empty">Cargando usuarios…</div>`}
   <p class="note">Cada persona ve solo sus propias cuentas. Esta lista es solo de «Cuentas P2P» (la de «Cuentas de Ventas» es aparte).</p></div>`;
 }
@@ -1200,6 +1294,7 @@ function bindCommon() {
     el.onclick = async (e) => {
       const a = el.dataset.act;
       if (a !== "opview") e.stopPropagation();
+      if (WRITE_ACTS.has(a) && readOnly()) { sheetPago(); return; }
       if (a === "tab") { S.tab = el.dataset.tab; render(); window.scrollTo(0, 0); }
       else if (a === "logout") { if (confirm("¿Cerrar sesión?")) { stopListeners(); await S.fb.A.signOut(S.fb.auth); } }
       else if (a === "install") doInstall();
@@ -1219,13 +1314,20 @@ function bindCommon() {
       else if (a === "export-json") exportJson();
       else if (a === "import") sheetImport();
       else if (a === "seed") seedMine();
+      else if (a === "pago") sheetPago();
+      else if (a === "plan") changePlan(el.dataset.id, Number(el.dataset.m));
       else if (a === "st") {
-        try { await S.fb.F.updateDoc(S.fb.F.doc(S.fb.db, ROOT, el.dataset.id), { status: el.dataset.st, reviewedAt: S.fb.F.serverTimestamp() }); toast(el.dataset.st === "aprobado" ? "Aprobado ✅" : "Bloqueado"); }
+        const F = S.fb.F, tgt = S.adminUsers.find((u) => u.id === el.dataset.id) || {};
+        const upd = { status: el.dataset.st, reviewedAt: F.serverTimestamp() };
+        // al aprobar por primera vez: arranca la prueba gratis
+        if (el.dataset.st === "aprobado" && tgt.trialEnds == null && tgt.paidUntil == null) { upd.trialEnds = F.Timestamp.fromMillis(P.newTrialEnd()); upd.approvedAt = F.serverTimestamp(); }
+        try { await F.updateDoc(F.doc(S.fb.db, ROOT, el.dataset.id), upd); toast(el.dataset.st === "aprobado" ? "Aprobado ✅" : "Bloqueado"); }
         catch (er) { toast("No se pudo: " + (er.code || er.message)); }
       }
     };
   });
   const save = document.getElementById("s-save"); if (save) save.onclick = saveAjustes;
+  const pgs = document.getElementById("pg-save"); if (pgs) pgs.onclick = savePago;
   const rs = document.getElementById("r-search");
   if (rs) rs.oninput = () => { S.search = rs.value; const pos = rs.selectionStart; render(); const n = document.getElementById("r-search"); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch {} } };
   wireCommas(document.getElementById("app"));
