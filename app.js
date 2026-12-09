@@ -4,6 +4,7 @@ import * as C from "./calc.js";
 import { parseApoloText, methodOf } from "./ocr.js";
 import { parseSykloText } from "./syklo-paste.js";
 import * as P from "./plan.js";
+import { openShare } from "./share.js";
 
 const OWNER_EMAIL = "dixonfrdez@gmail.com";
 const SDK = "https://www.gstatic.com/firebasejs/13.4.0";
@@ -155,7 +156,7 @@ async function onUser(user) {
   if (email === OWNER_EMAIL) S.isAdmin = true;
   else { try { S.isAdmin = (await F.getDoc(F.doc(db, "config", "admins"))).exists(); } catch { S.isAdmin = false; } }
   S.pago = P.cleanPago(null);
-  S.unsub.push(F.onSnapshot(F.doc(db, "config", PAGO_DOC), (s) => { S.pago = P.cleanPago(s.data()); scheduleRender(); }, () => {}));
+  S.unsub.push(F.onSnapshot(F.doc(db, "config", PAGO_DOC), (s) => { S.pago = P.cleanPago(s.data()); S.pagoPrice = Number(s.data()?.price) > 0 ? Number(s.data().price) : null; scheduleRender(); }, () => {}));
   S.unsub.push(F.onSnapshot(ref, (s) => {
     const before = S.profile?.status; S.profile = s.data() || S.profile;
     if (before !== S.profile?.status) { startDataIfAllowed(); render(); } else scheduleRender();
@@ -204,7 +205,7 @@ function renderAuth(msg = "", ok = "") {
       <button class="btn" id="a-go">${authMode === "signup" ? "Crear mi cuenta" : "Entrar"}</button>
       ${authMode === "login" ? `<div class="center"><button class="link" id="a-reset">¿Olvidaste tu clave?</button></div>` : `<p class="note">Al crear tu cuenta, el administrador debe aprobarte antes de usar la app.</p>`}
       <p class="note small">Si ya tienes cuenta en «Cuentas de Ventas», entra con el mismo correo y clave.</p>
-    </div>${installBtn()}</div>`;
+    </div>${installBtn()}<button class="btn sec share-open" data-share>📤 Compartir la app</button></div>`;
   $app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { authMode = b.dataset.mode; renderAuth(); }));
   const { auth, A } = S.fb;
   const errText = (e) => ({
@@ -242,7 +243,7 @@ function renderWaiting() {
     <h2>${blocked ? "Tu acceso está bloqueado" : "Esperando aprobación"}</h2>
     <p class="note">${blocked ? "El administrador te quitó el acceso." : `Hola ${esc(S.profile?.name || "")}, tu cuenta (<b>${esc(S.user.email)}</b>) ya está creada. Cuando el administrador te apruebe, esta pantalla se abre sola.`}</p>
     ${S.isAdmin ? `<button class="btn" data-act="tab" data-tab="admin">Abrir panel de admin</button>` : ""}
-    <button class="btn sec" data-act="logout">Salir</button></div>${installBtn()}</div>`;
+    <button class="btn sec" data-act="logout">Salir</button></div>${installBtn()}<button class="btn sec share-open" data-share>📤 Compartir la app</button></div>`;
   bindCommon();
 }
 
@@ -357,6 +358,7 @@ function render() {
   $app.innerHTML = `<div class="wrap">
     <div class="topbar"><div class="brand"><img src="icon-192.png" alt="">Cuentas P2P</div>
       <div class="tb-r">${S.isAdmin ? `<button class="icon-btn ${S.tab === "admin" ? "on" : ""}" data-act="tab" data-tab="admin" aria-label="Admin">👑</button>` : ""}
+      <button class="btn sec small share-top" data-share aria-label="Compartir la app">📤<span class="share-lbl"> Compartir</span></button>
       <button class="icon-btn" data-act="calendar" aria-label="Calendario">📅</button>
       <button class="btn sec small" data-act="logout">Salir</button></div></div>
     ${!S.ready ? `<div class="note center">Cargando tus datos…</div>` : ""}
@@ -553,6 +555,7 @@ function viewAjustes(res) {
     <p class="note">Puedes traer el respaldo en Excel que bajas de «Cuentas P2P» en Muse. Las operaciones repetidas (mismo número de orden) se saltan.</p>
     ${isOwner() ? `<button class="btn sec" data-act="seed">📥 Cargar mis operaciones de Apolo (6–7 dic)</button>` : ""}
   </div>
+  <div class="card glass"><h2>📤 Compartir la app</h2><p class="note">Pásale el enlace o el QR a otros traders. Tú los apruebas desde el panel 👑.</p><button class="btn" data-share>📤 Compartir la app</button></div>
   <div class="card glass"><h2>📱 App</h2>${installBtn("btn sec") || `<p class="note">Ya la tienes instalada ✅</p>`}
     ${S.isAdmin ? `<button class="btn sec" data-act="tab" data-tab="admin">👑 Panel de administrador</button>` : ""}
     <p class="note">Sesión: ${esc(S.user.email)}</p><button class="btn sec" data-act="logout">Cerrar sesión</button></div>`;
@@ -1430,6 +1433,9 @@ function ocrReview(rows, text) {
 }
 
 // ---------- eventos comunes ----------
+document.addEventListener("click", (ev) => {
+  if (ev.target.closest && ev.target.closest("[data-share]")) openShare({ key: "p2p", price: S.user ? S.pagoPrice : null, openSheet, toast });
+});
 function bindCommon() {
   document.querySelectorAll("#app [data-act]").forEach((el) => {
     el.onclick = async (e) => {
