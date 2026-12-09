@@ -2,6 +2,7 @@
 import { firebaseConfig, RECAPTCHA_SITE_KEY, GEMINI_MODEL } from "./firebase-config.js";
 import * as C from "./calc.js";
 import { parseApoloText, methodOf } from "./ocr.js";
+import { parseSykloText } from "./syklo-paste.js";
 import * as P from "./plan.js";
 
 const OWNER_EMAIL = "dixonfrdez@gmail.com";
@@ -279,7 +280,7 @@ function sheetPago() {
   openSheet("💳 Suscripción", head + payInfoHtml() + `<button class="btn sec" data-close>Cerrar</button>`);
 }
 // acciones que guardan datos: si la prueba/suscripción venció, se muestra el cobro
-const WRITE_ACTS = new Set(["op", "ocr", "gasto", "import", "seed", "fixdates", "fixdate1", "user"]);
+const WRITE_ACTS = new Set(["op", "ocr", "paste-syklo", "gasto", "import", "seed", "fixdates", "fixdate1", "user"]);
 // admin: estado del plan de cada usuario + ajustes de cobro
 function planPill(x) {
   if ((x.email || "").toLowerCase() === OWNER_EMAIL) return `<span class="tag g">Dueño · gratis</span>`;
@@ -400,6 +401,7 @@ function viewSummary(vd, cur) {
     <button class="act sell" data-act="op" data-type="venta"><span class="ic">↗</span>Venta</button>
     <button class="act buy" data-act="op" data-type="compra"><span class="ic">↙</span>Compra</button>
     <button class="act cam" data-act="ocr"><span class="ic">📷</span>Por captura</button>
+    <button class="act cam paste" data-act="paste-syklo"><span class="ic">📋</span>Pegar operaciones de Syklo</button>
   </div>
   ${old.length ? `<div class="card warn"><b>⏰ Lote${old.length > 1 ? "s" : ""} sin recomprar hace rato</b>${old.map((l) => { const be = C.lotBreakEven(l, S.cfg); return `<div class="s">Lote #${l.n}${hasSyklo() ? " (" + PLATFORMS[l.plat].short + ")" : ""}: faltan <b>${qF(l.remaining, 2)} ${unitOf(l.plat)}</b> · abierto hace ${ageF(l.openedAt)} · para no perder ${l.cur === "USD" ? "≤ " + fmt(be.usd, 3) : `PM ≤ ${fmt(be.pm, 3)} · Bancaribe ≤ ${fmt(be.bancaribe, 3)}`}</div>`; }).join("")}</div>` : ""}
   <div class="card glass"><div class="hrow"><h3>📦 Lotes abiertos</h3><span class="muted">${lots.length}</span></div>
@@ -547,6 +549,7 @@ function viewAjustes(res) {
   <div class="card glass"><h2>💾 Respaldo</h2>
     <div class="two"><button class="btn sec" data-act="export-xlsx">⬇️ Excel</button><button class="btn sec" data-act="export-json">⬇️ JSON</button></div>
     <button class="btn sec" data-act="import">⬆️ Importar respaldo (Excel, CSV o JSON)</button>
+    <button class="btn sec" data-act="paste-syklo">📋 Pegar operaciones de Syklo</button>
     <p class="note">Puedes traer el respaldo en Excel que bajas de «Cuentas P2P» en Muse. Las operaciones repetidas (mismo número de orden) se saltan.</p>
     ${isOwner() ? `<button class="btn sec" data-act="seed">📥 Cargar mis operaciones de Apolo (6–7 dic)</button>` : ""}
   </div>
@@ -1258,6 +1261,87 @@ async function seedMine() {
   } catch (e) { toast("No se pudo cargar: " + (e.code || e.message)); }
 }
 
+// ---------- Pegar operaciones copiadas de Syklo (sin IA, sin internet) ----------
+function lastSykloMethod() {
+  try { const v = localStorage.getItem("p2p-syklo-method"); if (v && METHODS[v]) return v; } catch {}
+  return C.sortOps(S.ops).reverse().find((o) => platOf(o) === "syklo" && o.method)?.method || "pm";
+}
+function sheetPasteSyklo() {
+  openSheet("📋 Pegar operaciones de Syklo", `<p class="note">En Syklo copia una o varias operaciones completas (fecha, contraparte, montos y precio) y pégalas aquí. Se leen en tu teléfono: <b>gratis y sin internet</b>.</p>
+    <textarea id="sp-txt" class="in" rows="8" placeholder="02/12/2026 13:41 - 6a3f5059&#10;Transacción completada&#10;Contraparte:&#10;…&#10;Monto enviado:&#10;…"></textarea>
+    <div class="two"><button class="btn sec" id="sp-clip">📋 Pegar del portapapeles</button><button class="btn" id="sp-read">Leer</button></div>
+    <div id="sp-out"></div>`, "wide");
+  const ta = document.getElementById("sp-txt");
+  document.getElementById("sp-clip").onclick = async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) { ta.value = t; sykloRead(); } else toast("El portapapeles está vacío. Copia la operación en Syklo primero."); }
+    catch { toast("No pude leer el portapapeles: mantén presionado el cuadro y toca «Pegar».", 4000); ta.focus(); }
+  };
+  document.getElementById("sp-read").onclick = () => sykloRead();
+}
+function sykloRead() {
+  const out = document.getElementById("sp-out"), ta = document.getElementById("sp-txt"); if (!out || !ta) return;
+  const rows = parseSykloText(ta.value);
+  if (!rows.length) { out.innerHTML = `<div class="empty">No encontré operaciones en ese texto. Copia la operación <b>completa</b> en Syklo (desde la línea de fecha y código, ej. «02/12/2026 13:41 - 6a3f5059», hasta el precio) y pégala otra vez.</div>`; return; }
+  let mAll = lastSykloMethod();
+  const R = rows.map((r) => ({ ...r, flags: { ...r.flags }, on: r.status === "completada", method: r.cur === "USD" ? (METHODS[mAll]?.cur === "USD" ? mAll : "wally") : mAll, ownM: false }));
+  const dupOf = (r) => r.order && S.ops.some((x) => String(x.order) === String(r.order));
+  const okRow = (r) => r.type && r.usdt > 0 && r.price > 0 && r.method && Number.isFinite(r.at) && r.at;
+  const cell = (r, i, f) => {
+    const cls = r.flags[f] ? "flag" : "";
+    if (f === "type") return `<select class="in ${cls}" data-i="${i}" data-f="type"><option value="">?</option><option value="venta" ${r.type === "venta" ? "selected" : ""}>Venta</option><option value="compra" ${r.type === "compra" ? "selected" : ""}>Compra</option></select>`;
+    if (f === "method") return `<select class="in ${cls}" data-i="${i}" data-f="method">${methodOptions(r.method)}</select>`;
+    if (f === "at") return `<input class="in ${cls}" type="datetime-local" data-i="${i}" data-f="at" value="${Number.isFinite(r.at) && r.at ? toLocalInput(r.at) : ""}"><div class="note" style="margin:2px 0 0"><b>${esc(dateTxt(r.at))}</b></div>`;
+    if (f === "usdt" || f === "price") return `<input class="in ${cls}" inputmode="decimal" data-i="${i}" data-f="${f}" value="${r[f] != null && Number.isFinite(r[f]) ? esc(f === "price" && curOf(r.method) === "VES" ? fmtQ(r[f], 4) : inF(r[f])) : ""}">${f === "usdt" && r.shownQty ? `<div class="note" style="margin:2px 0 0">Syklo muestra ${esc(fmtQ(r.shownQty, 2))}</div>` : ""}`;
+    return `<input class="in ${cls}" data-i="${i}" data-f="${f}" value="${esc(r[f] || "")}">`;
+  };
+  const FIELDS = ["type", "usdt", "price", "method", "user", "order", "at"];
+  const LBL = { type: "Tipo", usdt: "USDC", price: "Precio", method: "Método", user: "Contraparte", order: "Código", at: "Fecha" };
+  const draw = () => {
+    const n = R.filter((r) => r.on && okRow(r) && !dupOf(r)).length;
+    out.innerHTML = `<label class="f" for="sp-mall">Método de pago de estas operaciones</label><select id="sp-mall" class="in">${methodOptions(mAll)}</select>
+      <p class="note">Encontré <b>${R.length}</b> operaci${R.length === 1 ? "ón" : "ones"} de <b>Syklo</b>. Syklo no dice el método en el texto: elígelo arriba (o cámbialo en cada una). Lo amarillo revísalo. 🗑️ quita una fila.</p>
+      <div class="ocr-list">${R.map((r, i) => `<div class="ocr-row ${!r.on ? "off" : ""} ${dupOf(r) ? "dup" : ""}">
+        <div class="ocr-h"><label><input type="checkbox" data-on="${i}" ${r.on ? "checked" : ""}> ${r.type === "venta" ? "Venta" : r.type === "compra" ? "Compra" : "Operación"} ${i + 1}${r.total ? ` · ${esc(money(r.total, r.cur === "USD" ? "USD" : "VES"))}` : ""}</label>
+          ${r.status !== "completada" ? `<span class="tag r">${esc(r.status.toUpperCase())}</span>` : ""}${dupOf(r) ? `<span class="tag a">YA ANOTADA</span>` : ""}<button class="link red" data-del="${i}">🗑️</button></div>
+        <div class="ocr-g">${FIELDS.map((f) => `<div><span class="k">${LBL[f]}</span>${cell(r, i, f)}</div>`).join("")}</div>
+      </div>`).join("")}</div>
+      <p class="note">El USDC se calcula exacto con el monto y el precio (Syklo lo redondea a 2 decimales). La comisión de Syklo (Ajustes) y la de Pago Móvil (solo compras por Pago Móvil) se calculan solas. Las ya anotadas (mismo código) se saltan.</p>
+      <div class="warnline">Revisa los datos antes de guardar.</div>
+      <button class="btn" id="sp-go" ${n ? "" : "disabled"}>Guardar ${n} operaci${n === 1 ? "ón" : "ones"}</button>`;
+    const ma = document.getElementById("sp-mall");
+    ma.onchange = () => { mAll = ma.value; R.forEach((r) => { if (!r.ownM) r.method = mAll; }); draw(); };
+    out.querySelectorAll("[data-f]").forEach((el) => (el.onchange = () => {
+      const r = R[+el.dataset.i], f = el.dataset.f, v = el.value;
+      if (f === "usdt") r.usdt = parseNum(v, "dec");
+      else if (f === "price") r.price = parseNum(v, curOf(r.method) === "VES" ? "bs" : "dec");
+      else if (f === "at") r.at = fromLocalInput(v);
+      else if (f === "method") { r.method = v; r.ownM = true; }
+      else r[f] = v.trim() || (f === "user" ? "" : null);
+      delete r.flags[f]; draw();
+    }));
+    out.querySelectorAll("[data-on]").forEach((c) => (c.onchange = () => { R[+c.dataset.on].on = c.checked; draw(); }));
+    out.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { R.splice(+b.dataset.del, 1); draw(); }));
+    const go = document.getElementById("sp-go");
+    if (go) go.onclick = async () => {
+      const list = C.sortOps(R.filter((r) => r.on && okRow(r) && !dupOf(r)).map((r) => ({ type: r.type, platform: "syklo", method: r.method, usdt: r.usdt, price: r.price, user: r.user || "", order: r.order || "", at: r.at, apoloFee: null, bankFee: null, source: "pegado-syklo" })));
+      const seen = new Set(); const uniq = list.filter((o) => !o.order || (!seen.has(o.order) && seen.add(o.order)));
+      go.disabled = true;
+      const before = calcAll();
+      try {
+        await writeOps(uniq);
+        try { localStorage.setItem("p2p-syklo-method", mAll); } catch {}
+        setLastPlat("syklo");
+        closeSheet();
+        const after = C.computeLots([...S.ops, ...uniq.map((o, k) => ({ ...o, id: "__sp" + k }))], S.cfg);
+        const closed = after.lots.filter((l) => l.closed && l.pieces.length && !before.lots.find((b) => b.n === l.n)?.closed);
+        if (closed.length) { chime(); openSheet("🎉 ¡Lote cerrado!", closed.map((l) => `<div class="closed-box ${l.gain >= 0 ? "pos" : "neg"}"><div class="k">Lote #${l.n}</div><div class="big">${signed(l.gain, l.cur)}</div></div>`).join("") + `<p class="note">Guardé ${uniq.length} operaciones de Syklo.</p><button class="btn" data-close>Listo</button>`); }
+        else toast(`Guardé ${uniq.length} operaci${uniq.length === 1 ? "ón" : "ones"} de Syklo ✅`, 3500);
+      } catch (er) { go.disabled = false; toast("No se pudo guardar: " + (er.code || er.message)); }
+    };
+  };
+  draw();
+}
+
 // ---------- Agregar por captura (lector gratis en el teléfono) ----------
 function sheetOcr() {
   const useG = !!(S.fb && S.fb.gemini);
@@ -1361,6 +1445,7 @@ function bindCommon() {
       else if (a === "calendar") sheetCalendar();
       else if (a === "op") sheetOp(el.dataset.type);
       else if (a === "ocr") sheetOcr();
+      else if (a === "paste-syklo") sheetPasteSyklo();
       else if (a === "opview") sheetOpView(el.dataset.id);
       else if (a === "fixdates") fixDatesAuto();
       else if (a === "fixdate1") { const o = S.ops.find((x) => x.id === el.dataset.id); if (o) (o.type === "gasto" ? sheetGasto(o.lotN, o) : sheetOp(o.type, o)); }
