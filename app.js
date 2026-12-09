@@ -15,7 +15,7 @@ const APP_NAME = "Cuentas P2P";
 const $app = document.getElementById("app");
 const $modal = document.getElementById("modal-root");
 const $toast = document.getElementById("toast");
-const { fmt, fmtQ, money, signed, METHODS, curOf, parseNum, TZ } = C;
+const { fmt, fmtQ, money, signed, METHODS, curOf, parseNum, TZ, PLATFORMS, platOf, unitOf } = C;
 
 // ---------- utilidades ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -48,11 +48,28 @@ const MARKS = { confiable: { l: "Confiable", c: "g" }, lento: { l: "Paga lento",
 const S = {
   fb: null, user: null, profile: null, isAdmin: false,
   ops: [], notes: {}, cfg: { ...C.DEFAULT_CFG }, cuadres: {},
-  tab: "dash", period: "hoy", day: null, search: "",
+  tab: "dash", period: "hoy", day: null, search: "", platF: "todas",
   adminUsers: [], adminUnsub: null, unsub: [], deferredPrompt: null, ready: false,
 };
 const isOwner = () => (S.user?.email || "").toLowerCase() === OWNER_EMAIL;
 const calcAll = () => C.computeLots(S.ops, S.cfg);
+// ---------- plataformas (Apolo Pay / Syklo) ----------
+const hasSyklo = () => S.ops.some((o) => platOf(o) === "syklo");
+/** Última plataforma usada (se recuerda en este teléfono). */
+function lastPlat() {
+  try { const v = localStorage.getItem("p2p-plat"); if (v) return platOf(v); } catch {}
+  return platOf(C.sortOps(S.ops).reverse().find((o) => o.type !== "gasto") || null);
+}
+function setLastPlat(p) { try { localStorage.setItem("p2p-plat", platOf(p)); } catch {} }
+/** Plataforma por defecto en formularios y calculadoras: la del filtro si hay uno, si no la última usada. */
+const defPlat = () => (S.platF === "apolo" || S.platF === "syklo" ? S.platF : lastPlat());
+/** Unidad para mostrar en la vista actual. */
+const uView = () => (S.platF === "syklo" ? "USDC" : S.platF === "apolo" ? "USDT" : hasSyklo() ? "USDT/USDC" : "USDT");
+const platTag = (p) => `<span class="tag pl ${platOf(p)}">${PLATFORMS[platOf(p)].short}</span>`;
+const platOptions = (sel) => Object.entries(PLATFORMS).map(([k, x]) => `<option value="${k}" ${k === platOf(sel) ? "selected" : ""}>${x.label}</option>`).join("");
+const platField = (id, sel, label = "Plataforma") => `<label class="f" for="${id}">${label}</label><select id="${id}" class="in" data-plat>${platOptions(sel)}</select>`;
+/** Operaciones y lotes de la vista (filtro Todas / Apolo / Syklo). */
+const viewData = (all = calcAll()) => C.filterPlat(S.ops, all, S.platF);
 const noteOf = (u) => S.notes[C.userKey(u)] || null;
 const markTag = (u) => { const n = noteOf(u); const m = n && MARKS[n.mark]; return m ? `<span class="tag ${m.c}">${m.l}</span>` : ""; };
 
@@ -174,7 +191,7 @@ async function saveCuadre(key, data) {
 
 // ---------- login ----------
 let authMode = "login";
-const LOGO = `<div class="logo"><img src="icon-192.png" alt=""><h1>Cuentas P2P</h1><p>Lotes, ganancias y comisiones de tus operaciones USDT</p></div>`;
+const LOGO = `<div class="logo"><img src="icon-192.png" alt=""><h1>Cuentas P2P</h1><p>Lotes, ganancias y comisiones de tus operaciones USDT/USDC (Apolo Pay y Syklo)</p></div>`;
 function renderAuth(msg = "", ok = "") {
   $app.innerHTML = `<div class="auth">${LOGO}
     <div class="card glass">
@@ -331,7 +348,7 @@ function render() {
   if (!canUse() && !(S.isAdmin && S.tab === "admin")) return renderWaiting();
   const res = calcAll();
   let body = "";
-  if (S.tab === "dash" || S.tab === "ves" || S.tab === "usd") body = viewSummary(res, tabCur());
+  if (S.tab === "dash" || S.tab === "ves" || S.tab === "usd") body = viewSummary(viewData(res), tabCur());
   else if (S.tab === "ratings") body = viewRatings(res);
   else if (S.tab === "ajustes") body = viewAjustes(res);
   else if (S.tab === "admin" && S.isAdmin) body = viewAdmin();
@@ -352,12 +369,14 @@ function render() {
 }
 
 const PER = { hoy: "Hoy", semana: "Semana", mes: "Mes", todo: "Todo" };
-function viewSummary(res, cur) {
+function viewSummary(vd, cur) {
+  const { ops: V, res } = vd;
   const period = S.day || S.period;
-  const t = C.periodTotals(S.ops, res, period, cur);
+  const U = uView();
+  const t = C.periodTotals(V, res, period, cur);
   const label = S.day ? dayF(S.day) : { hoy: "Hoy", semana: "Esta semana", mes: "Este mes", todo: "Todo" }[S.period];
   const bigs = cur === "USD" ? [signed(t.gainUSD, "USD")] : cur === "VES" ? [signed(t.gainVES, "VES")] : [signed(t.gainVES, "VES"), signed(t.gainUSD, "USD")];
-  const today = C.periodTotals(S.ops, res, "hoy", null);
+  const today = C.periodTotals(V, res, "hoy", null);
   const goalBar = (lbl, val, meta, unit) => {
     if (!(meta > 0)) return `<div class="goal"><div class="gl"><span>${lbl}</span><button class="link w" data-act="tab" data-tab="ajustes">Poner meta</button></div></div>`;
     const pct = Math.max(0, Math.min(100, (val / meta) * 100));
@@ -365,14 +384,15 @@ function viewSummary(res, cur) {
   };
   const lots = res.lots.filter((l) => !l.closed && (!cur || l.cur === cur)).sort((a, b) => a.n - b.n);
   const old = lots.filter((l) => Date.now() - l.openedAt > (Number(S.cfg.loteViejoH) || 6) * 3600e3);
-  const hist = C.sortOps(S.ops).reverse().filter((o) => (!cur || curOf(o.method) === cur || (o.type === "gasto" && res.info[o.id]?.cur === cur)) && C.inPeriod(o.at, period));
+  const hist = C.sortOps(V).reverse().filter((o) => (!cur || curOf(o.method) === cur || (o.type === "gasto" && res.info[o.id]?.cur === cur)) && C.inPeriod(o.at, period));
   return `
   <div class="card hero">
     <div class="chips">${Object.entries(PER).map(([k, l]) => `<button class="chip ${!S.day && S.period === k ? "on" : ""}" data-act="period" data-p="${k}">${l}</button>`).join("")}
       ${S.day ? `<button class="chip on" data-act="clearday">📅 ${esc(dayF(S.day))} ✕</button>` : `<button class="chip" data-act="calendar">📅 Fecha</button>`}</div>
-    <div class="label">Ganancia neta · ${esc(label)}${cur ? ` · ${cur === "VES" ? "Bolívares" : "USD (Wally/Zinli)"}` : ""}</div>
+    <div class="chips plats">${[["todas", "Todas"], ["apolo", "Apolo"], ["syklo", "Syklo"]].map(([k, l]) => `<button class="chip small ${S.platF === k ? "on" : ""}" data-act="platf" data-p="${k}">${l}</button>`).join("")}</div>
+    <div class="label">Ganancia neta · ${esc(label)}${cur ? ` · ${cur === "VES" ? "Bolívares" : "USD (Wally/Zinli)"}` : ""}${S.platF !== "todas" ? ` · ${PLATFORMS[S.platF].label}` : ""}</div>
     ${bigs.map((b, i) => `<div class="${i ? "big2" : "big"}">${b}</div>`).join("")}
-    <div class="sub">${t.nOps} operaciones · ${fmtQ(t.ventasUSDT, 2)} USDT vendidos · ${fmtQ(t.comprasUSDT, 2)} comprados · ${t.cierres} lote(s) cerrado(s)</div>
+    <div class="sub">${t.nOps} operaciones · ${fmtQ(t.ventasUSDT, 2)} ${U} vendidos · ${fmtQ(t.comprasUSDT, 2)} comprados · ${t.cierres} lote(s) cerrado(s)</div>
     <div class="goals">${cur !== "USD" ? goalBar("Meta Bs de hoy", today.gainVES, S.cfg.metaBs, "VES") : ""}${cur !== "VES" ? goalBar("Meta Cripto de hoy", today.gainUSD, S.cfg.metaUsdt, "USD") : ""}</div>
   </div>
   ${badDatesCard()}
@@ -381,17 +401,17 @@ function viewSummary(res, cur) {
     <button class="act buy" data-act="op" data-type="compra"><span class="ic">↙</span>Compra</button>
     <button class="act cam" data-act="ocr"><span class="ic">📷</span>Por captura</button>
   </div>
-  ${old.length ? `<div class="card warn"><b>⏰ Lote${old.length > 1 ? "s" : ""} sin recomprar hace rato</b>${old.map((l) => { const be = C.lotBreakEven(l, S.cfg); return `<div class="s">Lote #${l.n}: faltan <b>${qF(l.remaining, 2)} USDT</b> · abierto hace ${ageF(l.openedAt)} · para no perder ${l.cur === "USD" ? "≤ " + fmt(be.usd, 3) : `PM ≤ ${fmt(be.pm, 3)} · Bancaribe ≤ ${fmt(be.bancaribe, 3)}`}</div>`; }).join("")}</div>` : ""}
+  ${old.length ? `<div class="card warn"><b>⏰ Lote${old.length > 1 ? "s" : ""} sin recomprar hace rato</b>${old.map((l) => { const be = C.lotBreakEven(l, S.cfg); return `<div class="s">Lote #${l.n}${hasSyklo() ? " (" + PLATFORMS[l.plat].short + ")" : ""}: faltan <b>${qF(l.remaining, 2)} ${unitOf(l.plat)}</b> · abierto hace ${ageF(l.openedAt)} · para no perder ${l.cur === "USD" ? "≤ " + fmt(be.usd, 3) : `PM ≤ ${fmt(be.pm, 3)} · Bancaribe ≤ ${fmt(be.bancaribe, 3)}`}</div>`; }).join("")}</div>` : ""}
   <div class="card glass"><div class="hrow"><h3>📦 Lotes abiertos</h3><span class="muted">${lots.length}</span></div>
     ${lots.length ? lots.map((l) => lotCard(l)).join("") : `<div class="empty">No hay lotes abiertos. Cada venta abre un lote y las compras lo cierran.</div>`}
   </div>
   <div class="card glass"><h3>🧰 Herramientas</h3><div class="tools">
     ${[["anuncio", "🧮", "Armador de anuncio", true], ["resumen", "🧾", "Resumen del día", true], ["proyeccion", "📈", "Proyección", true], ["publicar", "🧮", "¿Cuánto puedo publicar?", cur !== "USD"], ["bscuadre", "🏦", "Bs que deberías tener", cur !== "USD"], ["recompra", "🎯", "Calculadora de recompra", true], ["brecha", "↔️", "Calculadora de brecha", true],
-      ["costo", "🧾", "Costo real por USDT", true], ["saldos", "⚖️", "Cuadre Apolo / Wally", true], ["capital", "💼", "Tu capital", true], ["stats", "📈", "Estadísticas", true], ["chart", "📉", "Gráfica del capital", true]]
+      ["costo", "🧾", "Costo real por " + (S.platF === "syklo" ? "USDC" : "USDT"), true], ["saldos", "⚖️", "Cuadre de saldos", true], ["capital", "💼", "Tu capital", true], ["stats", "📈", "Estadísticas", true], ["chart", "📉", "Gráfica del capital", true]]
       .filter((x) => x[3]).map(([k, ic, l]) => `<button class="tool" data-act="tool" data-k="${k}"><span>${ic}</span>${l}</button>`).join("")}
   </div></div>
   <div class="card glass"><div class="hrow"><h3>🧾 Operaciones · ${esc(label)}</h3><span class="muted">${hist.length}</span></div>
-    ${hist.length ? hist.map((o) => opCard(o, res)).join("") : `<div class="empty">Sin operaciones en este período.${S.ops.length && !S.day && S.period !== "todo" ? ` Tienes <b>${S.ops.length}</b> operaciones en total: toca <button class="link" data-act="period" data-p="todo">«Todo»</button> para verlas.` : ""}</div>`}
+    ${hist.length ? hist.map((o) => opCard(o, res)).join("") : `<div class="empty">Sin operaciones en este período.${V.length && !S.day && S.period !== "todo" ? ` Tienes <b>${V.length}</b> operaciones en total: toca <button class="link" data-act="period" data-p="todo">«Todo»</button> para verlas.` : ""}</div>`}
   </div>`;
 }
 
@@ -401,10 +421,10 @@ function lotCard(l) {
   const done = l.usdt - l.remaining;
   const pct = l.usdt > 0 ? (done / l.usdt) * 100 : 0;
   return `<div class="lot ${l.cur === "USD" ? "usd" : "ves"}">
-    <div class="lt"><b>Lote #${l.n}</b> <span class="muted">${esc(l.op.user || "")} · ${METHODS[l.op.method]?.label || ""} · ${whenF(l.openedAt)}</span></div>
-    <div class="lrow"><div><div class="k">Faltan por recomprar</div><div class="v">${qF(l.remaining, 4)} USDT</div></div><div><div class="k">Vendiste a</div><div class="v">${priceF(l.ps, l.cur)}</div></div></div>
+    <div class="lt"><b>Lote #${l.n}</b> ${platTag(l.plat)} <span class="muted">${esc(l.op.user || "")} · ${METHODS[l.op.method]?.label || ""} · ${whenF(l.openedAt)}</span></div>
+    <div class="lrow"><div><div class="k">Faltan por recomprar</div><div class="v">${qF(l.remaining, 4)} ${unitOf(l.plat)}</div></div><div><div class="k">Vendiste a</div><div class="v">${priceF(l.ps, l.cur)}</div></div></div>
     <div class="bar thin"><i style="width:${pct}%"></i></div>
-    <div class="s">De ${qF(l.usdt, 4)} USDT${l.gastos.length ? ` · gastado/retirado ${qF(l.gastos.reduce((a, g) => a + g.take, 0), 4)}` : ""} · realizado <b class="${realized >= 0 ? "green" : "red"}">${signed(realized, l.cur)}</b> · abierto hace ${ageF(l.openedAt)}</div>
+    <div class="s">De ${qF(l.usdt, 4)} ${unitOf(l.plat)}${l.gastos.length ? ` · gastado/retirado ${qF(l.gastos.reduce((a, g) => a + g.take, 0), 4)}` : ""} · realizado <b class="${realized >= 0 ? "green" : "red"}">${signed(realized, l.cur)}</b> · abierto hace ${ageF(l.openedAt)}</div>
     <div class="be">Para no perder: ${l.cur === "USD" ? `recompra a <b>≤ ${fmt(be.usd, 3)}</b>` : `Pago Móvil <b>≤ ${fmt(be.pm, 3)}</b> · Bancaribe <b>≤ ${fmt(be.bancaribe, 3)}</b>`}</div>
     <div class="lbtns"><button class="btn small sec" data-act="tool" data-k="recompra" data-lot="${l.n}">🎯 Recomprar</button><button class="btn small sec" data-act="gasto" data-lot="${l.n}">Gasté / retiré de este lote</button></div>
   </div>`;
@@ -414,10 +434,11 @@ function opCard(o, res) {
   const i = res.info[o.id] || {};
   const cur = i.cur || curOf(o.method);
   const met = METHODS[o.method]?.label || "";
+  const pl = i.plat || platOf(o), U = unitOf(pl);
   if (o.type === "gasto") {
     return `<div class="op gasto" data-act="opview" data-id="${esc(o.id)}">
       <div class="av">−</div><div class="ob"><div class="ot"><b>${esc(o.label || "Gasto / retiro")}</b><span class="tag a">GASTO</span></div>
-      <div class="oa"><span class="q">${qF(o.usdt, 4)} USDT</span><span>${cur === "USD" ? usdF(i.value || 0) : bsF(i.value || 0)}</span></div>
+      <div class="oa"><span class="q">${qF(o.usdt, 4)} ${U}</span><span>${cur === "USD" ? usdF(i.value || 0) : bsF(i.value || 0)}</span></div>
       <div class="of">${i.lotN ? `Del lote #${i.lotN}` : "Sin lote"} · ${whenF(o.at)} · sin ganancia ni pérdida</div></div></div>`;
   }
   const sale = o.type === "venta";
@@ -427,21 +448,21 @@ function opCard(o, res) {
     if (lot) {
       if (lot.closed && lot.pieces.length) extra = `<div class="gain ${lot.gain >= 0 ? "pos" : "neg"}">Ganancia del lote #${lot.n}: <b>${signed(lot.gain, cur)}</b></div>`;
       else if (lot.closed) extra = `<div class="gain">Lote #${lot.n} cerrado sin recompras (gasto/retiro)</div>`;
-      else extra = `<div class="gain open">Lote #${lot.n} abierto · faltan ${qF(lot.remaining, 4)} USDT${lot.pieces.length ? ` · realizado ${signed(lot.pieces.reduce((a, p) => a + p.gain, 0), cur)}` : ""}</div>`;
+      else extra = `<div class="gain open">Lote #${lot.n} abierto · faltan ${qF(lot.remaining, 4)} ${U}${lot.pieces.length ? ` · realizado ${signed(lot.pieces.reduce((a, p) => a + p.gain, 0), cur)}` : ""}</div>`;
     }
     foot = `Lote #${i.lotN ?? "?"}`;
   } else {
-    const parts = (i.pieces || []).map((p) => (p.closesLot ? `Cerró lote #${p.lotN} (${qF(p.take, 2)} USDT, ${signed(p.gain, cur)})` : `${qF(p.take, 2)} USDT del lote #${p.lotN} (${signed(p.gain, cur)})`));
-    if (i.sinLote >= 0.0001) parts.push(`${qF(i.sinLote, 4)} USDT sin lote`);
+    const parts = (i.pieces || []).map((p) => (p.closesLot ? `Cerró lote #${p.lotN} (${qF(p.take, 2)} ${U}, ${signed(p.gain, cur)})` : `${qF(p.take, 2)} ${U} del lote #${p.lotN} (${signed(p.gain, cur)})`));
+    if (i.sinLote >= 0.0001) parts.push(`${qF(i.sinLote, 4)} ${U} sin lote`);
     foot = parts.join(" · ") || "Sin lote abierto";
   }
   const total = sale ? i.total : i.paid;
-  const fourth = sale ? `Com. Apolo ${qF(i.fee, 4)} USDT` : `Com. Apolo ${qF(i.fee, 4)} USDT${i.bank ? ` · banco ${bsF(i.bank)}` : ""}`;
+  const fourth = `Com. ${PLATFORMS[pl].short} ${qF(i.fee, 4)} ${U}${!sale && i.bank ? ` · banco ${bsF(i.bank)}` : ""}`;
   return `<div class="op ${sale ? "venta" : "compra"}" data-act="opview" data-id="${esc(o.id)}">
     <div class="av">${esc(initial(o.user))}</div>
-    <div class="ob"><div class="ot"><b>${esc(o.user || "(sin usuario)")}</b> ${markTag(o.user)}<span class="tag ${sale ? "r" : "g"}">${sale ? "VENTA" : "COMPRA"}</span></div>
+    <div class="ob"><div class="ot"><b>${esc(o.user || "(sin usuario)")}</b> ${markTag(o.user)}<span class="tag ${sale ? "r" : "g"}">${sale ? "VENTA" : "COMPRA"}</span>${platTag(pl)}</div>
       <div class="om">${esc(met)} · ${whenF(o.at)}</div>
-      <div class="oa"><span class="q">${qF(o.usdt, 4)} USDT</span><span>${sale ? "" : "Pagaste "}${money(total || 0, cur)}</span><span class="muted">@ ${priceF(o.price, cur)}</span></div>
+      <div class="oa"><span class="q">${qF(o.usdt, 4)} ${U}</span><span>${sale ? "" : "Pagaste "}${money(total || 0, cur)}</span><span class="muted">@ ${priceF(o.price, cur)}</span></div>
       <div class="om">${fourth}</div>
       ${extra}
       <div class="of">${o.order ? `#${esc(o.order)} · ` : ""}${esc(foot)} · Completado</div></div></div>`;
@@ -493,11 +514,14 @@ function sheetUser(name) {
 // ---------- Ajustes ----------
 function viewAjustes(res) {
   const c = S.cfg;
-  const cap = C.capital(S.ops, res, c);
+  const cap = C.capital(S.ops, res, C.capCfg(c, "todas"));
   return `<div class="card glass"><h2>⚙️ Comisiones</h2>
-    <label class="toggle"><input type="checkbox" id="s-apoloAuto" ${c.apoloAuto !== false ? "checked" : ""}> Comisión automática de Apolo (${fmtQ(c.apoloPct * 100, 3)} %)</label>
-    <p class="note">Apagada, escribes la comisión de Apolo a mano en cada operación.</p>
-    <div class="two"><div>${numField("s-apoloPct", "Apolo (%)", "0,2", inF(c.apoloPct * 100))}</div><div>${numField("s-pmPct", "Pago Móvil (%)", "0,3", inF(c.pmPct * 100))}</div></div>
+    <label class="toggle"><input type="checkbox" id="s-apoloAuto" ${c.apoloAuto !== false ? "checked" : ""}> Comisión automática de Apolo Pay (${fmtQ(c.apoloPct * 100, 3)} %)</label>
+    <label class="toggle"><input type="checkbox" id="s-sykloAuto" ${c.sykloAuto !== false ? "checked" : ""}> Comisión automática de Syklo (${fmtQ((Number(c.sykloPct) || 0) * 100, 3)} %)</label>
+    <p class="note">Apagada, escribes la comisión de esa plataforma a mano en cada operación.</p>
+    <div class="two"><div>${numField("s-apoloPct", "Comisión Apolo (%)", "0,2", inF(c.apoloPct * 100))}</div><div>${numField("s-sykloPct", "Comisión Syklo (%)", "0", inF((Number(c.sykloPct) || 0) * 100))}</div></div>
+    <p class="note">Cada operación usa la comisión de su plataforma. Syklo viene en 0 %: cámbialo si te cobra algo.</p>
+    ${numField("s-pmPct", "Pago Móvil (%)", "0,3", inF(c.pmPct * 100))}
     ${numField("s-pmMin", "Mínimo Pago Móvil (Bs)", "14", inF(c.pmMin), "bs")}
     <p class="note">La comisión de Pago Móvil se cobra solo cuando <b>compras</b> USDT pagando por Pago Móvil, una sola vez por orden. Bancaribe, otros bancos, transferencias, Wally y Zinli no la llevan.</p>
   </div>
@@ -507,8 +531,10 @@ function viewAjustes(res) {
   <div class="card glass"><h2>💼 Capital y saldos iniciales</h2>
     ${numField("s-cap", "Capital inicial (USDT)", "57,381", inF(c.capitalInicial))}
     <label class="toggle"><input type="checkbox" id="s-incl" ${c.incluirGanancia ? "checked" : ""}> Sumar la ganancia al capital</label>
+    ${numField("s-sykIni", "Saldo inicial Syklo (USDC)", "0", inF(c.sykloInicial))}
     <div class="two"><div>${numField("s-bsIni", "Bs iniciales que no son del negocio", "156", inF(c.bsInicial), "bs")}</div><div>${numField("s-wIni", "Wally inicial ($)", "0", inF(c.wallyInicial))}</div></div>
-    <p class="note">Capital actual: <b>${fmt(cap.total, 4)} USDT</b> (${fmt(cap.enLotes, 4)} en lotes abiertos).</p>
+    <p class="note">El capital inicial es tu saldo de Apolo (USDT). Si también trabajas por Syklo, pon su saldo inicial en USDC.</p>
+    <p class="note">Capital actual: <b>${fmt(cap.total, 4)} ${hasSyklo() || c.sykloInicial ? "USDT/USDC" : "USDT"}</b> (${fmt(cap.enLotes, 4)} en lotes abiertos).</p>
   </div>
   <div class="card glass"><h2>🔔 Avisos</h2>
     <label class="f" for="s-viejo">Avisar si un lote sigue abierto después de</label>
@@ -535,12 +561,13 @@ async function saveAjustes() {
   const patch = {
     apoloAuto: document.getElementById("s-apoloAuto").checked,
     apoloPct: n("s-apoloPct") / 100, pmPct: n("s-pmPct") / 100, pmMin: n("s-pmMin", "bs"),
+    sykloAuto: document.getElementById("s-sykloAuto").checked, sykloPct: (n("s-sykloPct") || 0) / 100, sykloInicial: n("s-sykIni") || 0,
     metaBs: n("s-metaBs", "bs") || 0, metaUsdt: n("s-metaUsdt") || 0,
     capitalInicial: n("s-cap") || 0, incluirGanancia: document.getElementById("s-incl").checked,
     bsInicial: n("s-bsIni", "bs") || 0, wallyInicial: n("s-wIni") || 0,
     loteViejoH: Number(val("s-viejo")) || 6, sonido: document.getElementById("s-sonido").checked, gananciaDia: document.getElementById("s-gdia").value,
   };
-  if (!(patch.apoloPct >= 0) || !(patch.pmPct >= 0) || !(patch.pmMin >= 0)) { err.textContent = "Revisa las comisiones."; return; }
+  if (!(patch.apoloPct >= 0) || !(patch.sykloPct >= 0) || !(patch.pmPct >= 0) || !(patch.pmMin >= 0)) { err.textContent = "Revisa las comisiones."; return; }
   try { await saveCfg(patch); toast("Ajustes guardados ✅"); render(); } catch (e) { err.textContent = "No se pudo guardar: " + (e.code || e.message); }
 }
 
@@ -614,7 +641,7 @@ function lotCloseNotice(before, after, opId) {
   if (closedNow.length) {
     chime();
     const partial = (info?.pieces || []).filter((p) => !p.closesLot);
-    openSheet("🎉 ¡Lote cerrado!", closedNow.map((l) => `<div class="closed-box ${l.gain >= 0 ? "pos" : "neg"}"><div class="k">Lote #${l.n} · ${qF(l.usdt, 4)} USDT</div><div class="big">${signed(l.gain, l.cur)}</div><div class="s">ganancia neta del lote (ya con comisiones)</div></div>`).join("")
+    openSheet("🎉 ¡Lote cerrado!", closedNow.map((l) => `<div class="closed-box ${l.gain >= 0 ? "pos" : "neg"}"><div class="k">Lote #${l.n} · ${qF(l.usdt, 4)} ${unitOf(l.plat)}</div><div class="big">${signed(l.gain, l.cur)}</div><div class="s">ganancia neta del lote (ya con comisiones)</div></div>`).join("")
       + (partial.length ? `<p class="note">Además: ${partial.map((p) => `${qF(p.take, 4)} USDT del lote #${p.lotN} (${signed(p.gain, info.cur)}), quedan ${qF(after.lots.find((l) => l.n === p.lotN).remaining, 4)}`).join(" · ")}</p>` : "")
       + `<button class="btn" data-close>Listo</button>`);
   } else if (info?.pieces?.length) {
@@ -650,11 +677,12 @@ function sheetOp(type = "venta", existing = null) {
   let ty = ex.type || type;
   const lastMethod = C.sortOps(S.ops).reverse().find((o) => o.method)?.method || "pm";
   const method0 = ex.method || (S.tab === "usd" ? "wally" : S.tab === "ves" ? "pm" : lastMethod);
+  const plat0 = existing ? platOf(ex) : defPlat();
   const users = knownUsers();
   openSheet(existing ? "✏️ Editar operación" : "Anotar operación", `
     <div class="seg"><button data-ty="venta" class="r ${ty === "venta" ? "on" : ""}">Venta</button><button data-ty="compra" class="g ${ty === "compra" ? "on" : ""}">Compra</button></div>
-    <label class="f" for="o-met">Método</label><select id="o-met" class="in">${methodOptions(method0)}</select>
-    <div class="two"><div>${numField("o-usdt", "Cantidad (USDT)", "Ej: 9,81", inF(ex.usdt))}</div><div>${numField("o-price", "Precio", "", inF(ex.price), curOf(method0) === "VES" ? "bs" : "dec")}</div></div>
+    <div class="two"><div>${platField("o-plat", plat0)}</div><div><label class="f" for="o-met">Método</label><select id="o-met" class="in">${methodOptions(method0)}</select></div></div>
+    <div class="two"><div>${numField("o-usdt", `Cantidad (${unitOf(plat0)})`, "Ej: 9,81", inF(ex.usdt))}</div><div>${numField("o-price", "Precio", "", inF(ex.price), curOf(method0) === "VES" ? "bs" : "dec")}</div></div>
     <label class="f" for="o-user">Usuario (contraparte)</label><input id="o-user" class="in" list="o-users" autocomplete="off" value="${esc(ex.user || "")}" placeholder="Ej: gatamarie">
     <datalist id="o-users">${users.map((u) => `<option value="${esc(u)}">`).join("")}</datalist><div id="o-mark" class="note"></div>
     <div class="two"><div><label class="f" for="o-order">N° de orden</label><input id="o-order" class="in" inputmode="numeric" value="${esc(ex.order || "")}" placeholder="Ej: 1577103"></div>
@@ -664,17 +692,18 @@ function sheetOp(type = "venta", existing = null) {
     <div class="err" id="o-err"></div><button class="btn" id="o-ok">${existing ? "Guardar cambios" : "Guardar"}</button>`);
   const feeWrap = document.getElementById("o-feewrap");
   const drawFees = () => {
-    const m = val("o-met");
-    const auto = S.cfg.apoloAuto !== false;
+    const m = val("o-met"), pl = val("o-plat"), PL = PLATFORMS[platOf(pl)];
+    const auto = C.platAuto(S.cfg, pl);
     const hasManualFee = ex.apoloFee != null && (!auto || ex.id);
-    feeWrap.innerHTML = `${auto && !hasManualFee ? `<p class="note">Comisión Apolo automática: ${fmtQ(S.cfg.apoloPct * 100, 3)} % de la orden.</p>` : numField("o-fee", "Comisión Apolo (USDT)", "Ej: 0,0196", inF(ex.apoloFee))}
+    const ul = document.querySelector('label[for="o-usdt"]'); if (ul) ul.textContent = `Cantidad (${unitOf(pl)})`;
+    feeWrap.innerHTML = `${auto && !hasManualFee ? `<p class="note">Comisión ${PL.short} automática: ${fmtQ(C.platPct(S.cfg, pl) * 100, 3)} % de la orden.</p>` : numField("o-fee", `Comisión ${PL.short} (${unitOf(pl)})`, "Ej: 0,0196", inF(ex.apoloFee))}
       ${ty === "compra" && m === "pm" ? numField("o-bank", "Comisión del banco (Bs) — vacío = automática", "auto", inF(ex.bankFee), "bs") : ""}`;
     wireCommas(feeWrap);
     document.getElementById("o-price").dataset.mode = curOf(m) === "VES" ? "bs" : "dec";
     document.getElementById("o-price").placeholder = curOf(m) === "VES" ? "Ej: 1.060,3" : "Ej: 1,049";
   };
   const build = () => {
-    const o = { type: ty, method: val("o-met"), usdt: numOf("o-usdt"), price: numOf("o-price"), user: val("o-user").trim(), order: val("o-order").trim(), at: fromLocalInput(val("o-at")) };
+    const o = { type: ty, platform: platOf(val("o-plat")), method: val("o-met"), usdt: numOf("o-usdt"), price: numOf("o-price"), user: val("o-user").trim(), order: val("o-order").trim(), at: fromLocalInput(val("o-at")) };
     const fee = document.getElementById("o-fee") ? numOf("o-fee") : NaN;
     o.apoloFee = Number.isFinite(fee) ? fee : null;
     const bank = document.getElementById("o-bank") ? numOf("o-bank") : NaN;
@@ -685,17 +714,17 @@ function sheetOp(type = "venta", existing = null) {
     const o = build(), el = document.getElementById("o-prev");
     const n = noteOf(o.user); document.getElementById("o-mark").innerHTML = n && MARKS[n.mark] ? `${markTag(o.user)} ${esc(n.text || "")}` : "";
     if (!(o.usdt > 0 && o.price > 0)) { el.innerHTML = "Escribe cantidad y precio para ver la cuenta."; return; }
-    const cur = curOf(o.method);
+    const cur = curOf(o.method), U = unitOf(o.platform), PS = PLATFORMS[o.platform].short;
     const others = S.ops.filter((x) => x.id !== ex.id);
     const sim = C.computeLots([...others, { ...o, id: "__new", at: Number.isFinite(o.at) ? o.at : Date.now() }], S.cfg);
     const i = sim.info.__new;
     if (ty === "venta") {
       const lot = sim.lots.find((l) => l.n === i.lotN); const be = C.lotBreakEven(lot, S.cfg);
-      el.innerHTML = `Recibes <b>${money(i.total, cur)}</b> · salen ${qF(i.outUSDT, 4)} USDT (Apolo ${qF(i.fee, 4)})<br>Abre el <b>lote #${i.lotN}</b>. Para no perder: ${cur === "USD" ? `recompra ≤ <b>${fmt(be.usd, 3)}</b>` : `Pago Móvil ≤ <b>${fmt(be.pm, 3)}</b> · Bancaribe ≤ <b>${fmt(be.bancaribe, 3)}</b>`}`;
+      el.innerHTML = `Recibes <b>${money(i.total, cur)}</b> · salen ${qF(i.outUSDT, 4)} ${U} (${PS} ${qF(i.fee, 4)})<br>Abre el <b>lote #${i.lotN}</b> de ${PS}. Para no perder: ${cur === "USD" ? `recompra ≤ <b>${fmt(be.usd, 3)}</b>` : `Pago Móvil ≤ <b>${fmt(be.pm, 3)}</b> · Bancaribe ≤ <b>${fmt(be.bancaribe, 3)}</b>`}`;
     } else {
-      el.innerHTML = `Pagas <b>${money(i.paid, cur)}</b>${i.bank ? ` (incluye banco ${bsF(i.bank)})` : ""} · recibes ${qF(i.inUSDT, 4)} USDT (Apolo ${qF(i.fee, 4)})<br>`
-        + (i.pieces.length ? i.pieces.map((p) => `${p.closesLot ? "✅ Cierra" : "Cierra"} ${qF(p.take, 4)} USDT del lote #${p.lotN}: <b class="${p.gain >= 0 ? "green" : "red"}">${signed(p.gain, cur)}</b>`).join("<br>") : "No hay lotes abiertos en esta moneda.")
-        + (i.sinLote >= 0.0001 ? `<br><span class="amber">${qF(i.sinLote, 4)} USDT quedan sin lote (compraste más de lo que vendiste).</span>` : "");
+      el.innerHTML = `Pagas <b>${money(i.paid, cur)}</b>${i.bank ? ` (incluye banco ${bsF(i.bank)})` : ""} · recibes ${qF(i.inUSDT, 4)} ${U} (${PS} ${qF(i.fee, 4)})<br>`
+        + (i.pieces.length ? i.pieces.map((p) => `${p.closesLot ? "✅ Cierra" : "Cierra"} ${qF(p.take, 4)} ${U} del lote #${p.lotN}: <b class="${p.gain >= 0 ? "green" : "red"}">${signed(p.gain, cur)}</b>`).join("<br>") : `No hay lotes abiertos de ${PS} en esta moneda.`)
+        + (i.sinLote >= 0.0001 ? `<br><span class="amber">${qF(i.sinLote, 4)} ${U} quedan sin lote (compraste más de lo que vendiste).</span>` : "");
     }
     const dup = o.order ? others.find((x) => String(x.order) === String(o.order)) : null;
     if (dup) {
@@ -706,16 +735,18 @@ function sheetOp(type = "venta", existing = null) {
   };
   document.querySelectorAll("[data-ty]").forEach((b) => (b.onclick = () => { ty = b.dataset.ty; document.querySelectorAll("[data-ty]").forEach((x) => x.classList.toggle("on", x === b)); drawFees(); prev(); }));
   document.getElementById("o-met").onchange = () => { drawFees(); prev(); };
+  document.getElementById("o-plat").onchange = () => { drawFees(); prev(); };
   document.getElementById("ov").addEventListener("input", prev);
   drawFees(); prev();
   document.getElementById("o-ok").onclick = async () => {
     const err = document.getElementById("o-err"); err.textContent = "";
     const o = build();
-    if (!(o.usdt > 0)) return (err.textContent = "Escribe la cantidad de USDT.");
+    if (!(o.usdt > 0)) return (err.textContent = `Escribe la cantidad de ${unitOf(o.platform)}.`);
     if (!(o.price > 0)) return (err.textContent = "Escribe el precio.");
     if (!Number.isFinite(o.at)) return (err.textContent = "Revisa la fecha.");
     if (o.order && S.ops.some((x) => x.id !== ex.id && x.order === o.order) && !confirm(`Ya existe la orden #${o.order}. ¿Guardar igual?`)) return;
     const btn = document.getElementById("o-ok"); btn.disabled = true;
+    setLastPlat(o.platform);
     const before = calcAll();
     try {
       let id = ex.id;
@@ -747,8 +778,8 @@ function sheetGasto(lotN, existing = null) {
   if (!lot) return toast("No encontré ese lote");
   const ex = existing || {};
   const avail = lot.remaining + (ex.usdt || 0);
-  openSheet(`Gasté / retiré del lote #${lot.n}`, `<p class="note">Lo que anotes sale del lote sin ganancia ni pérdida, y se descuenta del capital, de la oferta sugerida y del cuadre. Disponible: <b>${qF(avail, 4)} USDT</b> (vendidos a ${priceF(lot.ps, lot.cur)}).</p>
-    <div class="two"><div>${numField("g-usdt", "USDT", "", inF(ex.usdt))}</div><div>${numField("g-val", lot.cur === "USD" ? "o en $" : "o en Bs", "", inF(ex.bs), lot.cur === "USD" ? "dec" : "bs")}</div></div>
+  openSheet(`Gasté / retiré del lote #${lot.n}`, `<p class="note">Lo que anotes sale del lote sin ganancia ni pérdida, y se descuenta del capital, de la oferta sugerida y del cuadre. Disponible: <b>${qF(avail, 4)} ${unitOf(lot.plat)}</b> (vendidos a ${priceF(lot.ps, lot.cur)}).</p>
+    <div class="two"><div>${numField("g-usdt", unitOf(lot.plat), "", inF(ex.usdt))}</div><div>${numField("g-val", lot.cur === "USD" ? "o en $" : "o en Bs", "", inF(ex.bs), lot.cur === "USD" ? "dec" : "bs")}</div></div>
     <label class="f" for="g-label">¿En qué?</label><input id="g-label" class="in" value="${esc(ex.label || "Gasto de la casa")}">
     <label class="f" for="g-at">Fecha y hora</label><input id="g-at" class="in" type="datetime-local" value="${toLocalInput(ex.at || Date.now())}">
     <div class="preview" id="g-prev"></div><div class="err" id="g-err"></div><button class="btn" id="g-ok">Guardar</button>`);
@@ -757,7 +788,7 @@ function sheetGasto(lotN, existing = null) {
     if (e?.target?.id === "g-usdt") last = "usdt"; else if (e?.target?.id === "g-val") last = "val";
     const u = numOf("g-usdt"), v = numOf("g-val");
     const usdt = last === "usdt" ? u : v / lot.ps, bsv = last === "usdt" ? u * lot.ps : v;
-    document.getElementById("g-prev").innerHTML = usdt > 0 ? `Sale del lote: <b>${qF(usdt, 8)} USDT</b> = <b>${money(bsv, lot.cur)}</b>${usdt > avail + 1e-9 ? `<br><span class="red">Es más de lo que queda en el lote.</span>` : ""}` : "Escribe USDT o el monto.";
+    document.getElementById("g-prev").innerHTML = usdt > 0 ? `Sale del lote: <b>${qF(usdt, 8)} ${unitOf(lot.plat)}</b> = <b>${money(bsv, lot.cur)}</b>${usdt > avail + 1e-9 ? `<br><span class="red">Es más de lo que queda en el lote.</span>` : ""}` : "Escribe USDT o el monto.";
   };
   document.getElementById("ov").addEventListener("input", sync); sync();
   document.getElementById("g-ok").onclick = async () => {
@@ -765,7 +796,7 @@ function sheetGasto(lotN, existing = null) {
     const usdt = last === "usdt" ? u : v / lot.ps, bsv = last === "usdt" ? u * lot.ps : v;
     if (!(usdt > 0)) return (document.getElementById("g-err").textContent = "Escribe cuánto.");
     const at = fromLocalInput(val("g-at"));
-    const d = { type: "gasto", usdt: Math.min(usdt, avail), bs: bsv, lotN: lot.n, method: lot.op.method, label: val("g-label").trim() || "Gasto", at: Number.isFinite(at) ? at : Date.now(), user: "", order: "" };
+    const d = { type: "gasto", platform: lot.plat, usdt: Math.min(usdt, avail), bs: bsv, lotN: lot.n, method: lot.op.method, label: val("g-label").trim() || "Gasto", at: Number.isFinite(at) ? at : Date.now(), user: "", order: "" };
     try {
       if (ex.id) await S.fb.F.updateDoc(docRef("ops", ex.id), d); else await S.fb.F.addDoc(col("ops"), { ...d, createdAt: Date.now() });
       closeSheet(); toast("Gasto / retiro anotado");
@@ -775,23 +806,29 @@ function sheetGasto(lotN, existing = null) {
 
 // ---------- herramientas ----------
 function lotOptions(res, sel, cur) {
-  return res.lots.filter((l) => !l.closed && (!cur || l.cur === cur)).map((l) => `<option value="${l.n}" ${l.n === Number(sel) ? "selected" : ""}>Lote #${l.n} · faltan ${qF(l.remaining, 4)} · ${priceF(l.ps, l.cur)}</option>`).join("");
+  return res.lots.filter((l) => !l.closed && (!cur || l.cur === cur)).map((l) => `<option value="${l.n}" ${l.n === Number(sel) ? "selected" : ""}>Lote #${l.n}${hasSyklo() ? " · " + PLATFORMS[l.plat].short : ""} · faltan ${qF(l.remaining, 4)} · ${priceF(l.ps, l.cur)}</option>`).join("");
 }
 function tool(k, lotN) {
   const res = calcAll(), cfg = S.cfg;
+  const VD = viewData(res); // operaciones de la vista (filtro de plataforma)
+  const vCfg = C.capCfg(cfg, S.platF);
+  const wirePlat = (cb) => document.querySelectorAll("#ov [data-plat]").forEach((el) => (el.onchange = () => { setLastPlat(el.value); cb(); }));
+  const vesOptions = (sel = "pm") => Object.entries(METHODS).filter(([, m]) => m.cur === "VES").map(([k, m]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${m.label}</option>`).join("");
   if (k === "publicar") {
     const last = S.cuadres.bs?.banco;
     openSheet("🧮 ¿Cuánto puedo publicar?", `<p class="note">Para tu anuncio de <b>compra</b> en bolívares: así no te toman una orden que no puedas pagar.</p>
       ${numField("t-saldo", "Saldo real del banco (Bs)", "Ej: 7.213,10", inF(last), "bs")}
-      <div class="two"><div>${numField("t-price", "Precio de compra", "Ej: 1.060,3", "", "bs")}</div><div><label class="f" for="t-met">Método</label><select id="t-met" class="in"><option value="pm">Pago Móvil</option><option value="bancaribe">Bancaribe</option><option value="banco">Otro banco</option></select></div></div>
+      <div class="two"><div>${numField("t-price", "Precio de compra", "Ej: 1.060,3", "", "bs")}</div><div><label class="f" for="t-met">Método</label><select id="t-met" class="in">${vesOptions("pm")}</select></div></div>
+      ${platField("t-plat", defPlat())}
       <div class="preview" id="t-out"></div>`);
     const out = () => {
-      const r = C.cuantoPublicar({ saldo: numOf("t-saldo"), price: numOf("t-price"), method: val("t-met") }, S.ops, res, cfg);
+      const pl = val("t-plat"), U = unitOf(pl);
+      const r = C.cuantoPublicar({ saldo: numOf("t-saldo"), price: numOf("t-price"), method: val("t-met"), platform: pl }, S.ops, res, cfg);
       document.getElementById("t-out").innerHTML = numOf("t-saldo") > 0 && numOf("t-price") > 0
-        ? `Con ese saldo te alcanza para <b>${fmt(r.max, 2)} USDT</b> como máximo.<br>Te faltan por recomprar <b>${fmt(r.pendiente, 2)} USDT</b> de lotes en Bs.<br>👉 Pon el total del anuncio en <b>${fmt(r.sugerido, 2)} USDT</b> (con 1 % de margen).<br>Si te lo toman todo pagas ${bsF(r.pagar)} y te sobran <b class="${r.sobra >= 0 ? "green" : "red"}">${bsF(r.sobra)}</b>.<br><span class="muted">Bájalo cada vez que se llene una orden.</span>`
+        ? `Con ese saldo te alcanza para <b>${fmt(r.max, 2)} ${U}</b> como máximo.<br>Te faltan por recomprar <b>${fmt(r.pendiente, 2)} ${U}</b> de lotes en Bs de ${PLATFORMS[platOf(pl)].short}.<br>👉 Pon el total del anuncio en <b>${fmt(r.sugerido, 2)} ${U}</b> (con 1 % de margen).<br>Si te lo toman todo pagas ${bsF(r.pagar)} y te sobran <b class="${r.sobra >= 0 ? "green" : "red"}">${bsF(r.sobra)}</b>.<br><span class="muted">Bájalo cada vez que se llene una orden.</span>`
         : "Escribe tu saldo y el precio.";
     };
-    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = out; out();
+    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = out; wirePlat(out); out();
   } else if (k === "bscuadre") {
     const b = C.bsEsperados(S.ops, res, cfg), last = S.cuadres.bs;
     openSheet("🏦 Bs que deberías tener", `<div class="kv"><span>Saldo inicial (no del negocio)</span><b>${bsF(b.inicial)}</b></div>
@@ -806,72 +843,79 @@ function tool(k, lotN) {
     document.getElementById("t-save").onclick = async () => { await saveCuadre("bs", { banco: numOf("t-banco"), esperado: b.esperado }); toast("Cuadre guardado"); };
   } else if (k === "saldos") {
     const c = C.cuadreSaldos(S.ops, res, cfg), last = S.cuadres.saldos || {};
-    openSheet("⚖️ Cuadre Apolo / Wally", `<div class="kv"><span>Apolo debería tener</span><b>${fmt(c.apolo, 4)} USDT</b></div><div class="kv"><span>Wally/Zinli debería tener</span><b>${usdF(c.wally)}</b></div>
-      <p class="note">Calculado desde tu capital inicial (${fmt(cfg.capitalInicial, 4)} USDT) y Wally inicial (${usdF(cfg.wallyInicial)}), con todas las comisiones de Apolo. Si tienes anuncios abiertos, suma lo que está en ellos.</p>
+    const showS = hasSyklo() || Number(cfg.sykloInicial) > 0;
+    openSheet("⚖️ Cuadre de saldos", `<div class="kv"><span>Apolo debería tener</span><b>${fmt(c.apolo, 4)} USDT</b></div>${showS ? `<div class="kv"><span>Syklo debería tener</span><b>${fmt(c.syklo, 4)} USDC</b></div>` : ""}<div class="kv"><span>Wally/Zinli debería tener</span><b>${usdF(c.wally)}</b></div>
+      <p class="note">Calculado desde tu capital inicial (${fmt(cfg.capitalInicial, 4)} USDT)${showS ? `, saldo inicial Syklo (${fmt(cfg.sykloInicial, 4)} USDC)` : ""} y Wally inicial (${usdF(cfg.wallyInicial)}), con las comisiones de cada plataforma. Si tienes anuncios abiertos, suma lo que está en ellos.</p>
       <div class="two"><div>${numField("t-apolo", "Apolo real (USDT)", "", inF(last.apolo))}</div><div>${numField("t-wally", "Wally real ($)", "", inF(last.wally))}</div></div>
+      ${showS ? numField("t-syklo", "Syklo real (USDC)", "", inF(last.syklo)) : ""}
       <div class="preview" id="t-out"></div><button class="btn sec" id="t-save">Guardar cuadre</button>`);
     const out = () => {
-      const a = numOf("t-apolo"), w = numOf("t-wally"); const line = (x, e, cur) => (Number.isFinite(x) ? (Math.abs(x - e) < (cur === "USD" ? 0.01 : 0.001) ? "✅ cuadra" : `${x > e ? "sobra" : "falta"} <b>${cur === "USD" ? usdF(Math.abs(x - e)) : fmt(Math.abs(x - e), 4) + " USDT"}</b>`) : "—");
-      document.getElementById("t-out").innerHTML = `Apolo: ${line(a, c.apolo, "USDT")}<br>Wally: ${line(w, c.wally, "USD")}`;
+      const a = numOf("t-apolo"), w = numOf("t-wally"), sy = numOf("t-syklo"); const line = (x, e, cur) => (Number.isFinite(x) ? (Math.abs(x - e) < (cur === "USD" ? 0.01 : 0.001) ? "✅ cuadra" : `${x > e ? "sobra" : "falta"} <b>${cur === "USD" ? usdF(Math.abs(x - e)) : fmt(Math.abs(x - e), 4) + " " + cur}</b>`) : "—");
+      document.getElementById("t-out").innerHTML = `Apolo: ${line(a, c.apolo, "USDT")}${showS ? `<br>Syklo: ${line(sy, c.syklo, "USDC")}` : ""}<br>Wally: ${line(w, c.wally, "USD")}`;
     };
     document.getElementById("ov").addEventListener("input", out); out();
-    document.getElementById("t-save").onclick = async () => { await saveCuadre("saldos", { apolo: numOf("t-apolo"), wally: numOf("t-wally") }); toast("Cuadre guardado"); };
+    document.getElementById("t-save").onclick = async () => { await saveCuadre("saldos", { apolo: numOf("t-apolo"), wally: numOf("t-wally"), ...(showS ? { syklo: numOf("t-syklo") } : {}) }); toast("Cuadre guardado"); };
   } else if (k === "capital") {
-    const c = C.capital(S.ops, res, cfg);
-    openSheet("💼 Tu capital", `<div class="kv"><span>Capital inicial</span><b>${fmt(c.inicial, 4)} USDT</b></div>
-      <div class="kv"><span>${cfg.incluirGanancia ? "+" : "(no se suma)"} Ganancia acumulada</span><b>${fmt(c.gainUSDT, 4)} USDT</b></div>
-      <div class="kv"><span>− Gastos / retiros</span><b>${fmt(c.gastos, 4)} USDT</b></div>
-      <div class="kv big"><span>Capital actual</span><b>${fmt(c.total, 4)} USDT</b></div>
-      ${c.enLotes > 1e-6 ? `<p class="note amber">${fmt(c.enLotes, 4)} USDT siguen en lotes abiertos (los vendiste y falta recomprarlos).</p>` : ""}
-      <div class="kv"><span>Sugerido para tu próxima oferta de venta</span><b>${fmt(Math.max(0, c.disponible), 2)} USDT</b></div>
+    const c = C.capital(VD.ops, VD.res, vCfg), U = uView();
+    openSheet("💼 Tu capital" + (S.platF !== "todas" ? " · " + PLATFORMS[S.platF].short : ""), `<div class="kv"><span>Capital inicial</span><b>${fmt(c.inicial, 4)} ${U}</b></div>
+      <div class="kv"><span>${cfg.incluirGanancia ? "+" : "(no se suma)"} Ganancia acumulada</span><b>${fmt(c.gainUSDT, 4)} ${U}</b></div>
+      <div class="kv"><span>− Gastos / retiros</span><b>${fmt(c.gastos, 4)} ${U}</b></div>
+      <div class="kv big"><span>Capital actual</span><b>${fmt(c.total, 4)} ${U}</b></div>
+      ${c.enLotes > 1e-6 ? `<p class="note amber">${fmt(c.enLotes, 4)} ${U} siguen en lotes abiertos (los vendiste y falta recomprarlos).</p>` : ""}
+      <div class="kv"><span>Sugerido para tu próxima oferta de venta</span><b>${fmt(Math.max(0, c.disponible), 2)} ${U}</b></div>
       <p class="note">Las ganancias en Bs se pasan a USDT con el precio de venta de su lote. Cambia el capital inicial en Ajustes.</p>`);
   } else if (k === "brecha") {
     openSheet("↔️ Calculadora de brecha", `<div class="two"><div>${numField("t-pb", "Compro a", "Ej: 1.051", "", "bs")}</div><div>${numField("t-ps", "Vendo a", "Ej: 1.078", "", "bs")}</div></div>
-      <div class="two"><div>${numField("t-q", "USDT", "57")}</div><div><label class="f" for="t-met">Método de la compra</label><select id="t-met" class="in">${methodOptions("pm")}</select></div></div><div class="preview" id="t-out"></div>`);
+      <div class="two"><div>${numField("t-q", "Cantidad (USDT/USDC)", "57")}</div><div><label class="f" for="t-met">Método de la compra</label><select id="t-met" class="in">${methodOptions("pm")}</select></div></div>
+      ${platField("t-plat", defPlat())}<div class="preview" id="t-out"></div>`);
     const out = () => {
-      const pb = numOf("t-pb"), ps = numOf("t-ps"), q = numOf("t-q") || 1, m = val("t-met"), cur = curOf(m);
+      const pb = numOf("t-pb"), ps = numOf("t-ps"), q = numOf("t-q") || 1, m = val("t-met"), cur = curOf(m), pl = val("t-plat");
       if (!(pb > 0 && ps > 0)) { document.getElementById("t-out").innerHTML = "Escribe los dos precios."; return; }
-      const r = C.brecha({ pb, ps, q, method: m }, cfg), alt = m === "pm" ? C.brecha({ pb, ps, q, method: "bancaribe" }, cfg) : null;
-      document.getElementById("t-out").innerHTML = `Brecha: <b>${priceF(r.diff, cur)}</b> (${fmt(r.pct, 2)} %)<br>Ganancia neta con ${METHODS[m].label}: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur)}</b>${alt ? `<br>Por Bancaribe sería: <b>${signed(alt.gain, cur)}</b>` : ""}<br><span class="muted">Incluye Apolo en la venta y la compra${m === "pm" ? " y el banco" : ""}.</span>`;
+      const r = C.brecha({ pb, ps, q, method: m, platform: pl }, cfg), alt = m === "pm" ? C.brecha({ pb, ps, q, method: "bancaribe", platform: pl }, cfg) : null;
+      document.getElementById("t-out").innerHTML = `Brecha: <b>${priceF(r.diff, cur)}</b> (${fmt(r.pct, 2)} %)<br>Ganancia neta con ${METHODS[m].label}: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur)}</b>${alt ? `<br>Por Bancaribe sería: <b>${signed(alt.gain, cur)}</b>` : ""}<br><span class="muted">Incluye la comisión de ${PLATFORMS[platOf(pl)].short} (${fmtQ(C.platPct(cfg, pl) * 100, 3)} %) en la venta y la compra${m === "pm" ? " y el banco" : ""}.</span>`;
     };
+    wirePlat(out);
     document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = () => { const m = val("t-met"); ["t-pb", "t-ps"].forEach((i) => (document.getElementById(i).dataset.mode = curOf(m) === "VES" ? "bs" : "dec")); out(); }; out();
   } else if (k === "recompra") {
     const open = res.lots.filter((l) => !l.closed);
     openSheet("🎯 Calculadora de recompra", `<label class="f" for="t-lot">Lote</label><select id="t-lot" class="in">${lotOptions(res, lotN || open[0]?.n)}<option value="manual" ${open.length ? "" : "selected"}>Escribir a mano…</option></select>
-      <div id="t-man" class="hidden"><div class="two"><div>${numField("t-ps", "Vendí a", "1.082", "", "bs")}</div><div>${numField("t-q", "USDT por recomprar", "6,24")}</div></div></div>
+      <div id="t-man" class="hidden"><div class="two"><div>${numField("t-ps", "Vendí a", "1.082", "", "bs")}</div><div>${numField("t-q", "Cantidad por recomprar", "6,24")}</div></div>${platField("t-plat", defPlat())}</div>
       ${numField("t-want", "Ganancia que quieres (en la moneda del lote)", "Ej: 100", "", "bs")}
       <div class="preview" id="t-out"></div>`);
     const out = () => {
       const sel = val("t-lot"), man = sel === "manual";
       document.getElementById("t-man").classList.toggle("hidden", !man);
       const l = man ? null : open.find((x) => x.n === Number(sel));
-      const ps = l ? l.ps : numOf("t-ps"), q = l ? l.remaining : numOf("t-q"), sfr = l ? l.saleFeeRate : cfg.apoloPct, cur = l ? l.cur : (ps < 10 ? "USD" : "VES");
+      const pl = l ? l.plat : platOf(val("t-plat"));
+      const ps = l ? l.ps : numOf("t-ps"), q = l ? l.remaining : numOf("t-q"), sfr = l ? l.saleFeeRate : C.platPct(cfg, pl), cur = l ? l.cur : (ps < 10 ? "USD" : "VES");
       document.getElementById("t-want").dataset.mode = cur === "USD" ? "dec" : "bs";
       if (!(ps > 0 && q > 0)) { document.getElementById("t-out").innerHTML = "Elige un lote o escribe los datos."; return; }
       const want = numOf("t-want") || 0;
-      const r = C.recompra({ ps, q, saleFeeRate: sfr, deseado: want, method: "bancaribe" }, cfg), rpm = C.recompra({ ps, q, saleFeeRate: sfr, deseado: want, method: "pm" }, cfg);
+      const r = C.recompra({ ps, q, saleFeeRate: sfr, deseado: want, method: "bancaribe", platform: pl }, cfg), rpm = C.recompra({ ps, q, saleFeeRate: sfr, deseado: want, method: "pm", platform: pl }, cfg);
       document.getElementById("t-out").innerHTML = (cur === "USD"
         ? `Para no perder: recompra <b>≤ ${fmt(r.beUsd, 3)}</b>${want ? `<br>Para ganar ${usdF(want)}: recompra a <b>${fmt(r.price, 3)}</b>` : ""}`
         : `Para no perder:<br>• Pago Móvil <b>≤ ${fmt(r.bePm, 3)}</b><br>• Bancaribe <b>≤ ${fmt(r.beBancaribe, 3)}</b>${want ? `<br>Para ganar ${bsF(want)}:<br>• Pago Móvil a <b>${fmt(rpm.price, 3)}</b><br>• Bancaribe a <b>${fmt(r.price, 3)}</b>` : ""}`)
-        + `<br><span class="muted">${qF(q, 4)} USDT por recomprar · cuenta Apolo en venta y compra${cur === "VES" ? " y el 0,3 % de Pago Móvil (en órdenes muy pequeñas el mínimo de Bs " + fmt(cfg.pmMin, 0) + " sube el costo)" : ""}.</span>`;
+        + `<br><span class="muted">${qF(q, 4)} ${unitOf(pl)} por recomprar en ${PLATFORMS[pl].short} · cuenta su comisión (${fmtQ(C.platPct(cfg, pl) * 100, 3)} %) en venta y compra${cur === "VES" ? " y el 0,3 % de Pago Móvil (en órdenes muy pequeñas el mínimo de Bs " + fmt(cfg.pmMin, 0) + " sube el costo)" : ""}.</span>`;
     };
-    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-lot").onchange = out; out();
+    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-lot").onchange = out; wirePlat(out); out();
   } else if (k === "costo") {
-    openSheet("🧾 Costo real por USDT", `<div class="two"><div>${numField("t-price", "Precio de compra", "1.040", "", "bs")}</div><div><label class="f" for="t-met">Método</label><select id="t-met" class="in">${methodOptions("pm")}</select></div></div>
-      <div class="two"><div>${numField("t-q", "Tamaño de la orden (USDT)", "5")}</div><div>${numField("t-sell", "Precio de venta (opcional)", "1.078", "", "bs")}</div></div><div class="preview" id="t-out"></div>`);
+    openSheet("🧾 Costo real por USDT/USDC", `<div class="two"><div>${numField("t-price", "Precio de compra", "1.040", "", "bs")}</div><div><label class="f" for="t-met">Método</label><select id="t-met" class="in">${methodOptions("pm")}</select></div></div>
+      ${platField("t-plat", defPlat())}
+      <div class="two"><div>${numField("t-q", "Tamaño de la orden", "5")}</div><div>${numField("t-sell", "Precio de venta (opcional)", "1.078", "", "bs")}</div></div><div class="preview" id="t-out"></div>`);
     const out = () => {
       const m = val("t-met"), cur = curOf(m);
       ["t-price", "t-sell"].forEach((i) => (document.getElementById(i).dataset.mode = cur === "VES" ? "bs" : "dec"));
       const p = numOf("t-price"), q = numOf("t-q");
       if (!(p > 0 && q > 0)) { document.getElementById("t-out").innerHTML = "Escribe precio y tamaño."; return; }
-      const r = C.costoReal({ price: p, method: m, q, sellPrice: numOf("t-sell") }, cfg);
-      document.getElementById("t-out").innerHTML = `Pagas ${money(r.total + r.bank, cur)}${r.bank ? ` (banco ${bsF(r.bank)})` : ""} y recibes ${qF(r.recibidos, 4)} USDT<br>Costo real: <b>${priceF(r.costo, cur)} por USDT</b>${r.minRec ? `<br>Para que el mínimo del banco no pese, compra órdenes de <b>${r.minRec} USDT o más</b>.` : ""}${r.gananciaUSDT != null ? `<br>Frente a la venta: <b class="${r.gananciaUSDT >= 0 ? "green" : "red"}">${signed(r.gananciaUSDT, cur, 3)} por USDT</b>` : ""}`;
+      const pl = val("t-plat"), U = unitOf(pl);
+      const r = C.costoReal({ price: p, method: m, q, sellPrice: numOf("t-sell"), platform: pl }, cfg);
+      document.getElementById("t-out").innerHTML = `Pagas ${money(r.total + r.bank, cur)}${r.bank ? ` (banco ${bsF(r.bank)})` : ""} y recibes ${qF(r.recibidos, 4)} ${U}<br>Costo real: <b>${priceF(r.costo, cur)} por ${U}</b>${r.minRec ? `<br>Para que el mínimo del banco no pese, compra órdenes de <b>${r.minRec} ${U} o más</b>.` : ""}${r.gananciaUSDT != null ? `<br>Frente a la venta: <b class="${r.gananciaUSDT >= 0 ? "green" : "red"}">${signed(r.gananciaUSDT, cur, 3)} por ${U}</b>` : ""}`;
     };
-    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = out; out();
+    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = out; wirePlat(out); out();
   } else if (k === "stats") {
     const curs = tabCur() ? [tabCur()] : ["VES", "USD"];
     const block = (cur) => {
-      const st = C.stats(S.ops, res, cur);
+      const st = C.stats(VD.ops, VD.res, cur);
       if (!st.nCierres && !st.horas.some(Boolean)) return "";
       const maxH = Math.max(1, ...st.horas);
       return `<h3>${cur === "VES" ? "🇻🇪 Bolívares" : "💵 USD (Wally/Zinli)"}</h3>
@@ -885,9 +929,9 @@ function tool(k, lotN) {
   } else if (k === "anuncio") {
     const defMet = tabCur() === "USD" ? "wally" : "pm";
     const lastBs = S.cuadres.bs?.banco;
-    openSheet("🧮 Armador de anuncio", `<p class="note">Pon lo que ves en Apolo y te digo cómo armar tu anuncio sin perder ni pasarte de tu saldo.</p>
-      <div class="chips" id="a-modo"><button class="chip on" data-m="compra">Comprar USDT</button><button class="chip" data-m="venta">Vender USDT</button></div>
-      <label class="f" for="a-met">Método</label><select id="a-met" class="in"><option value="pm" ${defMet === "pm" ? "selected" : ""}>Pago Móvil</option><option value="bancaribe">Bancaribe</option><option value="wally" ${defMet === "wally" ? "selected" : ""}>Wally</option><option value="zinli">Zinli</option></select>
+    openSheet("🧮 Armador de anuncio", `<p class="note">Pon lo que ves en tu plataforma y te digo cómo armar tu anuncio sin perder ni pasarte de tu saldo.</p>
+      <div class="chips" id="a-modo"><button class="chip on" data-m="compra">Comprar</button><button class="chip" data-m="venta">Vender</button></div>
+      <div class="two"><div>${platField("a-plat", defPlat())}</div><div><label class="f" for="a-met">Método</label><select id="a-met" class="in">${methodOptions(defMet)}</select></div></div>
       <div class="two"><div id="a-rival-w"></div><div id="a-rmin-w"></div></div>
       <div id="a-saldo-w"></div>
       <div class="preview" id="t-out"></div>`);
@@ -898,7 +942,7 @@ function tool(k, lotN) {
       const rv = keep("a-rival"), rm = keep("a-rmin"), sd = keep("a-saldo");
       const mode = isUSD() ? "dec" : "bs";
       document.getElementById("a-rival-w").innerHTML = numField("a-rival", modo === "compra" ? "Mejor comprador que ves" : "Mejor vendedor que ves", isUSD() ? "Ej: 1,012" : "Ej: 1.060,2", rv, mode);
-      document.getElementById("a-rmin-w").innerHTML = modo === "compra" ? numField("a-rmin", "Su mínimo (USDT, opcional)", "Ej: 5", rm) : "";
+      document.getElementById("a-rmin-w").innerHTML = modo === "compra" ? numField("a-rmin", `Su mínimo (${unitOf(val("a-plat"))}, opcional)`, "Ej: 5", rm) : "";
       document.getElementById("a-saldo-w").innerHTML = modo === "compra" ? numField("a-saldo", isUSD() ? "Tu saldo en " + (val("a-met") === "zinli" ? "Zinli" : "Wally") + " ($)" : "Saldo real del banco (Bs)", isUSD() ? "Ej: 10" : "Ej: 7.213,10", sd || (!isUSD() ? inF(lastBs) : ""), isUSD() ? "dec" : "bs") : "";
       wireCommas(document.getElementById("ov"));
     };
@@ -906,12 +950,13 @@ function tool(k, lotN) {
       const met = val("a-met"), cur = C.curOf(met), d = cur === "USD" ? 3 : 2;
       const P = (x) => (cur === "USD" ? fmt(x, 3) : fmt(x, 1));
       const rival = numOf("a-rival"), rmin = numOf("a-rmin"), saldo = numOf("a-saldo");
+      const pl = platOf(val("a-plat")), U = unitOf(pl), PS = PLATFORMS[pl].short;
       const el = document.getElementById("t-out");
-      if (!(rival > 0)) { el.innerHTML = modo === "compra" ? "Escribe el precio del mejor comprador que ves en Apolo para ese método." : "Escribe el precio del mejor vendedor que ves en Apolo."; return; }
-      const r = C.armarAnuncio({ modo, method: met, rival, rivalMin: rmin > 0 ? rmin : 0, saldo: saldo > 0 ? saldo : 0 }, S.ops, res, cfg);
+      if (!(rival > 0)) { el.innerHTML = modo === "compra" ? `Escribe el precio del mejor comprador que ves en ${PS} para ese método.` : `Escribe el precio del mejor vendedor que ves en ${PS}.`; return; }
+      const r = C.armarAnuncio({ modo, method: met, rival, rivalMin: rmin > 0 ? rmin : 0, saldo: saldo > 0 ? saldo : 0, platform: pl }, S.ops, res, cfg);
       if (modo === "venta") {
-        el.innerHTML = `👉 Precio: <b>${P(r.precio)}</b> (un paso debajo del rival)<br>Total: <b>${fmt(r.total, 2)} USDT</b> (tu capital libre) · mínimo ${fmt(r.minimo, 0)}<br>`
-          + `Recibes ${money(r.recibes, cur)} · Apolo te cobra ${qF(r.fee, 4)} USDT<br>`
+        el.innerHTML = `👉 Precio: <b>${P(r.precio)}</b> (un paso debajo del rival)<br>Total: <b>${fmt(r.total, 2)} ${U}</b> (tu capital libre en ${PS}) · mínimo ${fmt(r.minimo, 0)}<br>`
+          + `Recibes ${money(r.recibes, cur)} · ${PS} te cobra ${qF(r.fee, 4)} ${U}<br>`
           + (r.be ? `Para no perder después, recompra a ${cur === "USD" ? `<b>≤ ${fmt(r.be.usd, 3)}</b>` : `Pago Móvil <b>≤ ${fmt(r.be.pm, 2)}</b> · Bancaribe <b>≤ ${fmt(r.be.bancaribe, 2)}</b>`}` : "")
           + (r.warn ? `<br><span class="amber">${esc(r.warn)}</span>` : "");
         return;
@@ -922,22 +967,23 @@ function tool(k, lotN) {
       h += `👉 Precio: <b>${P(r.precio)}</b>${r.status === "tope" ? ` <span class="amber">(tope para no perder; el rival + 1 paso pasaba de ahí)</span>` : r.status === "ok" ? " (un paso arriba del rival)" : ""}`;
       if (r.tope != null) h += `<br><span class="muted">Para no perder en el lote #${r.limLot}: ≤ ${fmt(r.be, d)} · tope con margen ${P(r.tope)}</span>`;
       if (r.total > 0) {
-        h += `<br>Total a publicar: <b>${fmt(r.total, 2)} USDT</b>` + (r.limitaSaldo ? ` <span class="amber">(lo limita tu saldo; faltan ${fmt(r.pendiente, 2)} por recomprar)</span>` : r.pendiente > 0 ? ` (lo que falta por recomprar)` : "");
-        h += `<br>Mínimo: <b>${String(r.minimo).replace(".", ",")} USDT</b>` + (cur === "VES" && met === "pm" ? ` · a ese mínimo el USDT te cuesta ${fmt(r.costoMin.costo, 2)} real (comisión Pago Móvil incluida)` : "");
+        h += `<br>Total a publicar: <b>${fmt(r.total, 2)} ${U}</b>` + (r.limitaSaldo ? ` <span class="amber">(lo limita tu saldo; faltan ${fmt(r.pendiente, 2)} por recomprar)</span>` : r.pendiente > 0 ? ` (lo que falta por recomprar)` : "");
+        h += `<br>Mínimo: <b>${String(r.minimo).replace(".", ",")} ${U}</b>` + (cur === "VES" && met === "pm" ? ` · a ese mínimo el ${U} te cuesta ${fmt(r.costoMin.costo, 2)} real (comisión Pago Móvil incluida)` : "");
         h += `<br>Si te lo toman todo pagas <b>${money(r.pagar, cur)}</b>` + (r.sobra != null ? ` y te sobran <b class="${r.sobra >= 0 ? "green" : "red"}">${money(r.sobra, cur)}</b>` : ` <span class="muted">(pon tu saldo para revisar que te alcance)</span>`);
-        if (r.pieces.length) h += `<br>Ganancia estimada: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur)}</b><br><span class="muted">${r.pieces.map((p) => `${p.closes ? "✅ cierra" : "cierra"} ${qF(p.take, 2)} USDT del lote #${p.lotN}: ${signed(p.gain, cur)}`).join("<br>")}</span>`;
+        if (r.pieces.length) h += `<br>Ganancia estimada: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur)}</b><br><span class="muted">${r.pieces.map((p) => `${p.closes ? "✅ cierra" : "cierra"} ${qF(p.take, 2)} ${U} del lote #${p.lotN}: ${signed(p.gain, cur)}`).join("<br>")}</span>`;
       } else if (saldo > 0) h += `<br><span class="red">Tu saldo no alcanza para una orden a ese precio.</span>`;
       el.innerHTML = h;
     };
     const ov = document.getElementById("ov");
     document.querySelectorAll("#a-modo [data-m]").forEach((b) => (b.onclick = () => { modo = b.dataset.m; document.querySelectorAll("#a-modo [data-m]").forEach((x) => x.classList.toggle("on", x === b)); fields(); out(); }));
     document.getElementById("a-met").onchange = () => { fields(); out(); };
+    wirePlat(() => { fields(); out(); });
     ov.addEventListener("input", out); fields(); out();
   } else if (k === "proyeccion") {
-    const p = C.proyeccion(S.ops, res, cfg);
+    const p = C.proyeccion(VD.ops, VD.res, vCfg);
     const pctTxt = (x) => (x == null ? `<button class="link" data-act="tab" data-tab="ajustes" data-close>poner meta</button>` : `<b class="${x >= 100 ? "green" : "amber"}">${Math.round(x)} %</b>`);
     openSheet("📈 Proyección", p.n ? `<p class="note">Basado en tus últimos <b>${p.n} día${p.n > 1 ? "s" : ""} con operaciones</b> (${p.dias.map((d) => dayF(d)).join(", ")}).</p>
-      <div class="kv"><span>Ganancia promedio por día</span><b>${fmt(p.avgUSDT, 3)} USDT</b></div>
+      <div class="kv"><span>Ganancia promedio por día</span><b>${fmt(p.avgUSDT, 3)} ${uView()}</b></div>
       <div class="kv"><span>· en Bs (Pago Móvil, bancos)</span><b>${signed(p.avgVES, "VES")}</b></div>
       <div class="kv"><span>· en $ (Wally, Zinli)</span><b>${signed(p.avgUSD, "USD")}</b></div>
       <div class="kv"><span>Capital actual</span><b>${fmt(p.capital, 2)} USDT</b></div>
@@ -958,14 +1004,14 @@ function tool(k, lotN) {
     let R = null;
     const draw = () => {
       const day = val("r-day") || C.dayKey(Date.now());
-      R = C.resumenDia(S.ops, res, cfg, day);
+      R = C.resumenDia(VD.ops, VD.res, cfg, day);
       document.getElementById("r-card").innerHTML = `<div class="card hero" style="margin-top:10px">
         <div class="muted">${esc(dayF(day))}</div>
         <div class="big">${signed(R.gainVES, "VES")}</div><div class="amber" style="font-weight:700">${signed(R.gainUSD, "USD")}</div>
         <div class="s">${R.nOps} operaciones · ${fmt(R.ventasUSDT, 2)} USDT vendidos · ${fmt(R.comprasUSDT, 2)} comprados</div>
         ${R.metaBsPct != null ? `<div class="s">Meta Bs: ${Math.round(R.metaBsPct)} %</div>` : ""}${R.metaUsdtPct != null ? `<div class="s">Meta Cripto: ${Math.round(R.metaUsdtPct)} %</div>` : ""}</div>
         <div class="kv"><span>Lotes cerrados</span><b>${R.cerrados.length ? R.cerrados.map((l) => `#${l.n} <span class="${l.gain >= 0 ? "green" : "red"}">${signed(l.gain, l.cur)}</span>`).join(" · ") : "—"}</b></div>
-        ${R.abiertos.map((l) => `<div class="kv"><span>Lote #${l.n} por recomprar</span><b>${fmt(l.remaining, 2)} USDT · ${l.cur === "USD" ? `≤ ${fmt(l.be.usd, 3)}` : `PM ≤ ${fmt(l.be.pm, 2)}`}</b></div>`).join("")}`;
+        ${R.abiertos.map((l) => `<div class="kv"><span>Lote #${l.n} por recomprar</span><b>${fmt(l.remaining, 2)} ${unitOf(l.plat)} · ${l.cur === "USD" ? `≤ ${fmt(l.be.usd, 3)}` : `PM ≤ ${fmt(l.be.pm, 2)}`}</b></div>`).join("")}`;
       document.getElementById("r-wa").href = "https://wa.me/?text=" + encodeURIComponent(C.textoResumen(R, cfg, dayF(day)));
     };
     const png = () => new Promise((ok) => resumenCanvas(R).toBlob(ok, "image/png"));
@@ -983,7 +1029,7 @@ function tool(k, lotN) {
       } catch (e) { if (e && e.name === "AbortError") return; try { await navigator.clipboard.writeText(text); toast("Resumen copiado"); } catch { toast("No se pudo compartir; usa WhatsApp"); } }
     };
   } else if (k === "chart") {
-    const ser = C.capitalSeries(S.ops, res, cfg);
+    const ser = C.capitalSeries(VD.ops, VD.res, vCfg);
     openSheet("📉 Crecimiento del capital", ser.length ? chartSvg(ser) + `<p class="note">Capital en USDT al cierre de cada día (incluye ganancias${cfg.incluirGanancia ? "" : " — desactivado"} y resta gastos/retiros).</p>` : `<div class="empty">Sin datos todavía.</div>`);
   }
 }
@@ -1065,8 +1111,8 @@ function exportRows(res) {
   return C.sortOps(S.ops).map((o) => {
     const i = res.info[o.id] || {};
     const gain = o.type === "venta" ? (res.lots.find((l) => l.n === i.lotN)?.gain ?? 0) : (i.pieces || []).reduce((a, p) => a + p.gain, 0);
-    return { Fecha: dateTxt(o.at), Tipo: o.type, "Método": METHODS[o.method]?.label || o.method || "", Usuario: o.user || "", Orden: o.order || "", USDT: Number(o.usdt) || 0, Precio: Number(o.price) || 0,
-      "Comisión Apolo (USDT)": i.fee ?? (o.apoloFee ?? ""), "Comisión banco (Bs)": i.bank || 0, Total: o.type === "venta" ? i.total : o.type === "compra" ? i.paid : i.value, Lote: o.type === "compra" ? (i.pieces || []).map((p) => p.lotN).join("+") : i.lotN ?? "",
+    return { Fecha: dateTxt(o.at), Tipo: o.type, Plataforma: PLATFORMS[platOf(o)].label, "Método": METHODS[o.method]?.label || o.method || "", Usuario: o.user || "", Orden: o.order || "", USDT: Number(o.usdt) || 0, Precio: Number(o.price) || 0,
+      "Comisión plataforma": i.fee ?? (o.apoloFee ?? ""), "Comisión banco (Bs)": i.bank || 0, Total: o.type === "venta" ? i.total : o.type === "compra" ? i.paid : i.value, Lote: o.type === "compra" ? (i.pieces || []).map((p) => p.lotN).join("+") : i.lotN ?? "",
       Ganancia: Math.round(gain * 100) / 100, "Bs gasto": o.type === "gasto" ? Number(o.bs) || "" : "", Concepto: o.label || "" };
   });
 }
@@ -1075,13 +1121,13 @@ async function exportXlsx() {
     const X = await loadXLSX(); const res = calcAll();
     const wb = X.utils.book_new();
     X.utils.book_append_sheet(wb, X.utils.json_to_sheet(exportRows(res)), "Operaciones");
-    X.utils.book_append_sheet(wb, X.utils.json_to_sheet(res.lots.map((l) => ({ Lote: l.n, Moneda: l.cur, Usuario: l.op.user || "", "Abierto": dateTxt(l.openedAt), USDT: l.usdt, "Precio venta": l.ps, Faltan: Math.round(l.remaining * 1e6) / 1e6, Estado: l.closed ? "Cerrado" : "Abierto", Ganancia: Math.round(l.gain * 100) / 100, Cerrado: l.closedAt ? dateTxt(l.closedAt) : "" }))), "Lotes");
+    X.utils.book_append_sheet(wb, X.utils.json_to_sheet(res.lots.map((l) => ({ Lote: l.n, Plataforma: PLATFORMS[l.plat].label, Moneda: l.cur, Usuario: l.op.user || "", "Abierto": dateTxt(l.openedAt), USDT: l.usdt, "Precio venta": l.ps, Faltan: Math.round(l.remaining * 1e6) / 1e6, Estado: l.closed ? "Cerrado" : "Abierto", Ganancia: Math.round(l.gain * 100) / 100, Cerrado: l.closedAt ? dateTxt(l.closedAt) : "" }))), "Lotes");
     X.utils.book_append_sheet(wb, X.utils.json_to_sheet(Object.values(S.notes).map((n) => ({ Usuario: n.name, Marca: MARKS[n.mark]?.l || "", Nota: n.text || "" }))), "Usuarios");
     X.writeFile(wb, `cuentas-p2p-${C.dayKey(Date.now())}.xlsx`);
   } catch (e) { toast(e.message || String(e)); }
 }
 function exportJson() {
-  const data = { app: "cuentas-p2p", version: 1, exportedAt: Date.now(), ops: S.ops.map(({ id, ...o }) => o), notes: S.notes, cfg: S.cfg };
+  const data = { app: "cuentas-p2p", version: 1, exportedAt: Date.now(), ops: S.ops.map(({ id, ...o }) => ({ ...o, platform: platOf(o) })), notes: S.notes, cfg: S.cfg };
   download(`cuentas-p2p-${C.dayKey(Date.now())}.json`, new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
 }
 const normH = (h) => String(h || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9%]+/g, " ").trim();
@@ -1106,7 +1152,8 @@ function mapImportRow(r) {
     metodo: pickCol(keys, [/metodo|method/, /^pago$|forma de pago|banco/]),
     user: pickCol(keys, [/usuario|contraparte|user|cliente|comprador|vendedor/]),
     orden: pickCol(keys, [/orden|order|^n /, /^id$|referencia/]),
-    fee: pickCol(keys, [/comision apolo|apolo|fee/, /comision.*usdt/]),
+    fee: pickCol(keys, [/comision plataforma|comision apolo|comision syklo|apolo|fee/, /comision.*(usdt|usdc)/]),
+    plat: pickCol(keys, [/^plataforma$/, /plataforma|platform|exchange/]),
     bank: pickCol(keys, [/comision (banco|bancaria|pago movil)|banco bs|comision bs/]),
     bs: pickCol(keys, [/bs gasto|^bs$|bolivares|monto bs/]),
     lote: pickCol(keys, [/^lote$/]), label: pickCol(keys, [/concepto|nota|descripcion|detalle/]),
@@ -1118,7 +1165,7 @@ function mapImportRow(r) {
   const method = methodOf(String(g("metodo") || "")) || null;
   const priceRaw = g("precio");
   const price = typeof priceRaw === "number" ? priceRaw : parseNum(priceRaw, method && curOf(method) === "USD" ? "dec" : "bs");
-  const op = { type, method: method || (price > 0 && price < 10 ? "wally" : "pm"), usdt: num(g("usdt")), price, user: String(g("user") || "").trim(), order: String(g("orden") || "").replace(/\.0$/, "").replace(/^#/, "").trim(),
+  const op = { type, platform: /syklo/.test(normH(g("plat"))) ? "syklo" : "apolo", method: method || (price > 0 && price < 10 ? "wally" : "pm"), usdt: num(g("usdt")), price, user: String(g("user") || "").trim(), order: String(g("orden") || "").replace(/\.0$/, "").replace(/^#/, "").trim(),
     at: parseAnyDate(g("fecha"), K.hora && K.hora !== K.fecha ? g("hora") : ""), apoloFee: Number.isFinite(num(g("fee"))) && g("fee") !== "" ? num(g("fee")) : null };
   const bank = num(g("bank"), "bs"); if (type === "compra" && op.method === "pm" && Number.isFinite(bank) && g("bank") !== "" && bank > 0) op.bankFee = bank; else op.bankFee = null;
   if (type === "gasto") { op.bs = num(g("bs"), "bs") || null; op.lotN = parseInt(g("lote"), 10) || null; op.label = String(g("label") || "Gasto"); delete op.price; op.price = 0; }
@@ -1130,7 +1177,7 @@ async function readBackupFile(file) {
   if (name.endsWith(".json")) {
     const j = JSON.parse(await file.text());
     const arr = Array.isArray(j) ? j : j.ops || j.operaciones || [];
-    const rows = arr.map((o) => (o.type && o.at ? { op: { ...o, at: typeof o.at === "number" ? o.at : parseAnyDate(o.at) }, ok: true, missing: "" } : mapImportRow(o)));
+    const rows = arr.map((o) => (o.type && o.at ? { op: { ...o, platform: platOf(o), at: typeof o.at === "number" ? o.at : parseAnyDate(o.at) }, ok: true, missing: "" } : mapImportRow(o)));
     return { rows, notes: j.notes || null, cfg: j.cfg || null };
   }
   const X = await loadXLSX();
@@ -1183,7 +1230,7 @@ function sheetImport() {
         const n = rows.filter((r) => r.on).length;
         out.innerHTML = `<p class="note">Encontré <b>${rows.length}</b> filas: ${rows.filter((r) => r.dup).length} ya anotadas · ${rows.filter((r) => !r.ok).length} incompletas${notes ? ` · ${Object.keys(notes).length} usuarios con marca` : ""}.</p>
           <div class="imp">${rows.map((r, i) => `<label class="irow ${r.dup ? "dup" : !r.ok ? "bad" : ""}"><input type="checkbox" data-i="${i}" ${r.on ? "checked" : ""} ${r.ok ? "" : "disabled"}>
-            <span><b>${esc(r.op.type || "?")}</b> ${qF(r.op.usdt, 4)} USDT${r.op.price ? " @ " + esc(fmtQ(r.op.price, 3)) : ""} · ${esc(METHODS[r.op.method]?.label || "")} · ${esc(r.op.user || "")} ${r.op.order ? "#" + esc(r.op.order) : ""} · ${Number.isFinite(r.op.at) ? whenF(r.op.at) : "sin fecha"}
+            <span><b>${esc(r.op.type || "?")}</b> ${platTag(r.op)} ${qF(r.op.usdt, 4)} ${unitOf(platOf(r.op))}${r.op.price ? " @ " + esc(fmtQ(r.op.price, 3)) : ""} · ${esc(METHODS[r.op.method]?.label || "")} · ${esc(r.op.user || "")} ${r.op.order ? "#" + esc(r.op.order) : ""} · ${Number.isFinite(r.op.at) ? whenF(r.op.at) : "sin fecha"}
             ${r.dup ? `<i class="muted">ya anotada</i>` : !r.ok ? `<i class="red">falta ${esc(r.missing)}</i>` : ""}</span></label>`).join("")}</div>
           <button class="btn" id="i-go" ${n ? "" : "disabled"}>Importar ${n} operaci${n === 1 ? "ón" : "ones"}</button>`;
         out.querySelectorAll("[data-i]").forEach((c) => (c.onchange = () => { rows[+c.dataset.i].on = c.checked; draw(); }));
@@ -1242,6 +1289,7 @@ function sheetOcr() {
 function ocrReview(rows, text) {
   const out = document.getElementById("ocr-out"); if (!out) return;
   const R = rows.map((r) => ({ ...r, flags: { ...(r.flags || {}) }, on: r.status !== "cancelada" }));
+  let plat = "apolo"; // las capturas son de Apolo; se puede cambiar arriba
   const FIELDS = ["type", "usdt", "price", "method", "user", "order", "at"];
   const dupOf = (r) => r.order && S.ops.some((x) => String(x.order) === String(r.order));
   const cell = (r, i, f) => {
@@ -1255,13 +1303,13 @@ function ocrReview(rows, text) {
   const okRow = (r) => r.type && r.usdt > 0 && r.price > 0 && r.method && Number.isFinite(r.at) && r.at;
   const draw = () => {
     const n = R.filter((r) => r.on && okRow(r) && !dupOf(r)).length;
-    out.innerHTML = R.length ? `<p class="note">Encontré <b>${R.length}</b> orden${R.length === 1 ? "" : "es"}. Lo amarillo falta o el lector no está seguro: corrígelo. Toca 🗑️ para quitar una fila.</p>
+    out.innerHTML = R.length ? `${platField("ocr-plat", plat, "Estas operaciones son de")}<p class="note">Encontré <b>${R.length}</b> orden${R.length === 1 ? "" : "es"}. Lo amarillo falta o el lector no está seguro: corrígelo. Toca 🗑️ para quitar una fila.</p>
       <div class="ocr-list">${R.map((r, i) => `<div class="ocr-row ${!r.on ? "off" : ""} ${dupOf(r) ? "dup" : ""}">
         <div class="ocr-h"><label><input type="checkbox" data-on="${i}" ${r.on ? "checked" : ""}> Orden ${i + 1}${r.file ? ` · captura ${r.file}` : ""}</label>
           ${r.status === "cancelada" ? `<span class="tag r">CANCELADA</span>` : ""}${dupOf(r) ? `<span class="tag a">YA ANOTADA</span>` : ""}<button class="link red" data-del="${i}">🗑️</button></div>
         <div class="ocr-g">${FIELDS.map((f) => `<div><span class="k">${{ type: "Tipo", usdt: "USDT", price: "Precio", method: "Método", user: "Usuario", order: "N° orden", at: "Fecha" }[f]}</span>${cell(r, i, f)}</div>`).join("")}</div>
       </div>`).join("")}</div>
-      <p class="note">La comisión de Apolo y la de Pago Móvil (solo compras por Pago Móvil) se calculan solas. Las ya anotadas (mismo n° de orden) se saltan.</p>
+      <p class="note">La comisión de la plataforma y la de Pago Móvil (solo compras por Pago Móvil) se calculan solas. Las ya anotadas (mismo n° de orden) se saltan.</p>
       <div class="warnline">Revisa los datos antes de guardar.</div>
       <button class="btn" id="ocr-go" ${n ? "" : "disabled"}>Guardar ${n} operaci${n === 1 ? "ón" : "ones"}</button>`
       : `<div class="empty">No encontré órdenes en las capturas. Prueba con una captura más nítida (sin recortar), o anótala a mano.</div>`;
@@ -1276,10 +1324,11 @@ function ocrReview(rows, text) {
       delete r.flags[f]; draw();
     }));
     out.querySelectorAll("[data-on]").forEach((c) => (c.onchange = () => { R[+c.dataset.on].on = c.checked; draw(); }));
+    const ps = document.getElementById("ocr-plat"); if (ps) ps.onchange = () => { plat = platOf(ps.value); draw(); };
     out.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { R.splice(+b.dataset.del, 1); draw(); }));
     const go = document.getElementById("ocr-go");
     if (go) go.onclick = async () => {
-      const list = C.sortOps(R.filter((r) => r.on && okRow(r) && !dupOf(r)).map((r) => ({ type: r.type, method: r.method, usdt: r.usdt, price: r.price, user: r.user || "", order: r.order || "", at: r.at, apoloFee: null, bankFee: null, source: "captura" })));
+      const list = C.sortOps(R.filter((r) => r.on && okRow(r) && !dupOf(r)).map((r) => ({ type: r.type, platform: plat, method: r.method, usdt: r.usdt, price: r.price, user: r.user || "", order: r.order || "", at: r.at, apoloFee: null, bankFee: null, source: "captura" })));
       const seen = new Set(); const uniq = list.filter((o) => !o.order || (!seen.has(o.order) && seen.add(o.order)));
       go.disabled = true;
       const before = calcAll();
@@ -1307,6 +1356,7 @@ function bindCommon() {
       else if (a === "logout") { if (confirm("¿Cerrar sesión?")) { stopListeners(); await S.fb.A.signOut(S.fb.auth); } }
       else if (a === "install") doInstall();
       else if (a === "period") { S.period = el.dataset.p; S.day = null; render(); }
+      else if (a === "platf") { S.platF = el.dataset.p; render(); }
       else if (a === "clearday") { S.day = null; render(); }
       else if (a === "calendar") sheetCalendar();
       else if (a === "op") sheetOp(el.dataset.type);

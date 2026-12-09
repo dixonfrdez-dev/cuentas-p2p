@@ -106,6 +106,13 @@ b.green, .green { color: var(--green); } .red { color: var(--red); } .amber { co
 .gain.pos { background: var(--green-bg); color: var(--green); } .gain.neg { background: var(--red-bg); color: var(--red); } .gain.pos b, .gain.neg b { font-size: 1.15rem; }
 .tag { font-size: .7rem; font-weight: 800; padding: 2px 7px; border-radius: 999px; letter-spacing: .3px; }
 .tag.r { background: var(--red-bg); color: var(--red); } .tag.g { background: var(--green-bg); color: var(--green); } .tag.a { background: rgba(251, 191, 36, .2); color: var(--amber); }
+/* plataforma (Apolo / Syklo) */
+.tag.pl { margin-left: 4px; font-weight: 700; text-transform: uppercase; font-size: .62rem; }
+.tag.pl.apolo { background: rgba(16, 185, 129, .14); color: var(--accent); border: 1px solid rgba(16, 185, 129, .35); }
+.tag.pl.syklo { background: rgba(99, 102, 241, .15); color: #6366f1; border: 1px solid rgba(99, 102, 241, .4); }
+@media (prefers-color-scheme: dark) { .tag.pl.syklo { color: #a5b4fc; } }
+.chips.plats { margin-top: 6px; }
+.chip.small { padding: 3px 10px; font-size: .78rem; }
 
 .btn { display: block; width: 100%; border: 0; border-radius: 14px; padding: 12px 14px; font-weight: 800; margin-top: 10px; background: linear-gradient(135deg, #10b981, #047857); color: #fff; box-shadow: 0 6px 16px rgba(5, 150, 105, .25); }
 .btn:disabled { opacity: .5; }

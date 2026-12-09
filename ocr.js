@@ -26,7 +26,10 @@ export function methodOf(s) {
   if (/bancaribe/i.test(s)) return "bancaribe";
   if (/wally/i.test(s)) return "wally";
   if (/zinli/i.test(s)) return "zinli";
-  if (/banesco|mercantil|provincial|venezuela|\bbnc\b|bancamiga|tesoro|bicentenario|transferencia/i.test(s)) return "banco";
+  if (/bancamiga/i.test(s)) return "bancamiga";
+  if (/\bbnc\b|nacional de cr[eé]dito/i.test(s)) return "bnc";
+  if (/banesco/i.test(s)) return "banesco";
+  if (/mercantil|provincial|venezuela|tesoro|bicentenario|transferencia/i.test(s)) return "banco";
   return null;
 }
 function userOfLine(line) {

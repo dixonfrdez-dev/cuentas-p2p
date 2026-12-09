@@ -8,11 +8,32 @@ export const METHODS = {
   banco: { label: "Otro banco / transferencia", cur: "VES" },
   wally: { label: "Wally", cur: "USD" },
   zinli: { label: "Zinli", cur: "USD" },
+  bancamiga: { label: "Bancamiga", cur: "VES" },
+  bnc: { label: "BNC", cur: "VES" },
+  banesco: { label: "Banesco", cur: "VES" },
 };
 export const curOf = (method) => (METHODS[method] || METHODS.pm).cur;
 
+// ---------- plataformas ----------
+export const PLATFORMS = {
+  apolo: { label: "Apolo Pay", short: "Apolo", unit: "USDT" },
+  syklo: { label: "Syklo", short: "Syklo", unit: "USDC" },
+};
+/** Plataforma de una operación o lote: todo lo que no diga "syklo" es Apolo (datos viejos sin el campo). */
+export const platOf = (x) => ((x && typeof x === "object" ? x.platform : x) === "syklo" ? "syklo" : "apolo");
+export const unitOf = (plat) => (plat === "syklo" ? "USDC" : plat === "apolo" ? "USDT" : "USDT/USDC");
+/** % de comisión de la plataforma (para calculadoras). */
+export const platPct = (cfg, plat) => (platOf(plat) === "syklo" ? Number(cfg.sykloPct) || 0 : cfg.apoloPct);
+export const platAuto = (cfg, plat) => (platOf(plat) === "syklo" ? cfg.sykloAuto !== false : cfg.apoloAuto !== false);
+/** Config con la comisión de esa plataforma puesta en apoloPct/apoloAuto (así las fórmulas no cambian). */
+export function cfgFor(cfg, plat) {
+  if (platOf(plat) === "apolo") return cfg;
+  return { ...cfg, apoloPct: platPct(cfg, plat), apoloAuto: platAuto(cfg, plat) };
+}
+
 export const DEFAULT_CFG = {
   apoloPct: 0.002, apoloAuto: true,
+  sykloPct: 0, sykloAuto: true, sykloInicial: 0,
   pmPct: 0.003, pmMin: 14,
   capitalInicial: 0, incluirGanancia: true,
   metaBs: 0, metaUsdt: 0,
@@ -96,10 +117,13 @@ export function badDateOps(ops, now = Date.now()) {
 }
 
 // ---------- comisiones ----------
+/** Comisión de la plataforma de la operación (Apolo o Syklo). `apoloFee` guardado a mano manda. */
 export function apoloFeeOf(op, cfg = DEFAULT_CFG) {
   if (op.apoloFee != null && op.apoloFee !== "" && Number.isFinite(Number(op.apoloFee))) return Number(op.apoloFee);
-  return cfg.apoloAuto === false ? 0 : (Number(op.usdt) || 0) * cfg.apoloPct;
+  const plat = platOf(op);
+  return platAuto(cfg, plat) ? (Number(op.usdt) || 0) * platPct(cfg, plat) : 0;
 }
+export const platFeeOf = apoloFeeOf;
 export function pmFee(amountBs, cfg = DEFAULT_CFG) {
   return amountBs > 0 ? Math.max(cfg.pmMin, amountBs * cfg.pmPct) : 0;
 }
@@ -127,8 +151,8 @@ export function sortOps(ops) {
   return [...ops].sort((a, b) => (a.at || 0) - (b.at || 0) || (rank[a.type] ?? 3) - (rank[b.type] ?? 3));
 }
 
-/** Motor de lotes: cada venta abre un lote; cada compra cierra lotes abiertos de la misma moneda (VES o USD),
- *  del más viejo al más nuevo. Los gastos/retiros sacan USDT de un lote sin ganancia ni pérdida. */
+/** Motor de lotes: cada venta abre un lote; cada compra cierra lotes abiertos de la misma plataforma
+ *  (Apolo / Syklo) y la misma moneda (VES o USD), del más viejo al más nuevo. Los gastos/retiros sacan USDT de un lote sin ganancia ni pérdida. */
 export function computeLots(ops, cfg = DEFAULT_CFG) {
   const lots = [];
   const info = {};
@@ -136,25 +160,26 @@ export function computeLots(ops, cfg = DEFAULT_CFG) {
   let n = 0;
   for (const op of sortOps(ops)) {
     const cur = curOf(op.method);
+    const plat = platOf(op);
     const usdt = Number(op.usdt) || 0;
     const price = Number(op.price) || 0;
     if (op.type === "venta") {
       n++;
       const fee = apoloFeeOf(op, cfg);
-      const lot = { n, opId: op.id, op, cur, usdt, remaining: usdt, ps: price, saleFee: fee, saleFeeRate: usdt > 0 ? fee / usdt : 0,
+      const lot = { n, opId: op.id, op, cur, plat, usdt, remaining: usdt, ps: price, saleFee: fee, saleFeeRate: usdt > 0 ? fee / usdt : 0,
         pieces: [], gastos: [], gain: 0, openedAt: op.at, closedAt: null, user: op.user || "" };
       lots.push(lot);
-      info[op.id] = { kind: "venta", lotN: n, cur, total: usdt * price, fee, outUSDT: usdt + fee };
+      info[op.id] = { kind: "venta", lotN: n, cur, plat, total: usdt * price, fee, outUSDT: usdt + fee };
     } else if (op.type === "gasto") {
       let lot = lots.find((l) => l.n === Number(op.lotN));
-      if (!lot || lot.remaining < EPS) lot = lots.find((l) => l.remaining > EPS && (!op.method || l.cur === cur));
+      if (!lot || lot.remaining < EPS) lot = lots.find((l) => l.remaining > EPS && l.plat === plat && (!op.method || l.cur === cur));
       const take = lot ? Math.min(lot.remaining, usdt) : 0;
       if (lot) {
         lot.remaining -= take;
         lot.gastos.push({ opId: op.id, take, at: op.at, bs: Number(op.bs) || take * lot.ps, label: op.label || "" });
         if (lot.remaining < EPS) { lot.remaining = 0; lot.closedAt = lot.closedAt || op.at; }
       }
-      info[op.id] = { kind: "gasto", lotN: lot?.n ?? null, take, cur: lot?.cur || cur, value: Number(op.bs) || (lot ? take * lot.ps : 0) };
+      info[op.id] = { kind: "gasto", lotN: lot?.n ?? null, take, cur: lot?.cur || cur, plat: lot?.plat || plat, value: Number(op.bs) || (lot ? take * lot.ps : 0) };
     } else if (op.type === "compra") {
       const total = usdt * price;
       const bank = bankFeeOf(op, cfg);
@@ -163,7 +188,7 @@ export function computeLots(ops, cfg = DEFAULT_CFG) {
       const pieces = [];
       for (const lot of lots) {
         if (left < EPS) break;
-        if (lot.cur !== cur || lot.remaining < EPS) continue;
+        if (lot.cur !== cur || lot.plat !== plat || lot.remaining < EPS) continue;
         const take = Math.min(lot.remaining, left);
         const share = usdt > 0 ? take / usdt : 0;
         const bankShare = bank * share, buyFeeShare = fee * share;
@@ -175,19 +200,37 @@ export function computeLots(ops, cfg = DEFAULT_CFG) {
         const piece = { opId: op.id, lotN: lot.n, take, gain, bankShare, buyFeeShare, pb: price, at: op.at, closesLot: closed, user: op.user || "" };
         lot.pieces.push(piece);
         pieces.push(piece);
-        realized.push({ at: cfg.gananciaDia === "compra" ? op.at : lot.openedAt, buyAt: op.at, cur, gain, lotN: lot.n, opId: op.id, take, ps: lot.ps });
+        realized.push({ at: cfg.gananciaDia === "compra" ? op.at : lot.openedAt, buyAt: op.at, cur, plat, gain, lotN: lot.n, opId: op.id, take, ps: lot.ps });
         left -= take;
       }
-      info[op.id] = { kind: "compra", cur, total, bank, paid: total + bank, fee, inUSDT: usdt - fee, pieces, sinLote: left > EPS ? left : 0 };
+      info[op.id] = { kind: "compra", cur, plat, total, bank, paid: total + bank, fee, inUSDT: usdt - fee, pieces, sinLote: left > EPS ? left : 0 };
     }
   }
   for (const l of lots) l.closed = l.remaining < EPS;
   return { lots, info, realized, cfgDia: cfg.gananciaDia || "venta" };
 }
 
-export function lotBreakEven(lot, cfg = DEFAULT_CFG) {
+export function lotBreakEven(lot, cfg0 = DEFAULT_CFG) {
+  const cfg = cfgFor(cfg0, lot.plat);
   if (lot.cur === "USD") return { usd: breakEven(lot.ps, lot.saleFeeRate, cfg, "wally") };
   return { pm: breakEven(lot.ps, lot.saleFeeRate, cfg, "pm"), bancaribe: breakEven(lot.ps, lot.saleFeeRate, cfg, "bancaribe") };
+}
+
+/** Deja solo las operaciones, lotes y ganancias de una plataforma (null/"todas" = todo).
+ *  Los lotes se calculan con TODAS las operaciones (cada plataforma cierra solo los suyos), y luego se filtra. */
+export function filterPlat(ops, res, plat) {
+  if (!plat || plat === "todas") return { ops, res };
+  const keep = (x) => platOf(x.plat ?? x) === plat;
+  return {
+    ops: ops.filter((o) => platOf(o) === plat || (o.type === "gasto" && res.info[o.id]?.plat === plat)),
+    res: { ...res, lots: res.lots.filter(keep), realized: res.realized.filter(keep) },
+  };
+}
+/** Config con el capital inicial de la vista: Apolo = capital inicial, Syklo = saldo inicial Syklo, todas = ambos. */
+export function capCfg(cfg, plat) {
+  const a = Number(cfg.capitalInicial) || 0, s = Number(cfg.sykloInicial) || 0;
+  const v = plat === "syklo" ? s : plat === "apolo" ? a : a + s;
+  return v === a ? cfg : { ...cfg, capitalInicial: v };
 }
 
 /** Totales de un período (y opcionalmente de una moneda). */
@@ -228,27 +271,30 @@ export function bsEsperados(ops, res, cfg = DEFAULT_CFG) {
   return { esperado: v, ventas, compras, comis, gastos, inicial: Number(cfg.bsInicial) || 0 };
 }
 
-/** Cuadre Apolo (USDT) y Wally/Zinli (USD). */
+/** Cuadre Apolo (USDT), Syklo (USDC) y Wally/Zinli (USD). */
 export function cuadreSaldos(ops, res, cfg = DEFAULT_CFG) {
-  let apolo = Number(cfg.capitalInicial) || 0, wally = Number(cfg.wallyInicial) || 0;
+  const bal = { apolo: Number(cfg.capitalInicial) || 0, syklo: Number(cfg.sykloInicial) || 0 };
+  let wally = Number(cfg.wallyInicial) || 0;
   for (const op of ops) {
     const i = res.info[op.id];
     if (!i) continue;
-    if (op.type === "venta") { apolo -= i.outUSDT; if (i.cur === "USD") wally += i.total; }
-    if (op.type === "compra") { apolo += i.inUSDT; if (i.cur === "USD") wally -= i.total; }
+    const p = platOf(op);
+    if (op.type === "venta") { bal[p] -= i.outUSDT; if (i.cur === "USD") wally += i.total; }
+    if (op.type === "compra") { bal[p] += i.inUSDT; if (i.cur === "USD") wally -= i.total; }
   }
-  return { apolo, wally };
+  return { apolo: bal.apolo, syklo: bal.syklo, wally };
 }
 
 /** Cuánto puedo publicar en un anuncio de compra. */
-export function cuantoPublicar({ saldo, price, method }, ops, res, cfg = DEFAULT_CFG) {
+export function cuantoPublicar({ saldo, price, method, platform = "apolo" }, ops, res, cfg = DEFAULT_CFG) {
   const pm = method === "pm";
   let max = 0;
   if (saldo > 0 && price > 0) {
     max = pm ? Math.min(saldo / (price * (1 + cfg.pmPct)), (saldo - cfg.pmMin) / price) : saldo / price;
     max = Math.max(0, max);
   }
-  const pendiente = res.lots.filter((l) => l.cur === "VES").reduce((a, l) => a + l.remaining, 0);
+  const plat = platOf(platform);
+  const pendiente = res.lots.filter((l) => l.cur === "VES" && l.plat === plat).reduce((a, l) => a + l.remaining, 0);
   const lim = Math.floor(max * 0.99 * 100) / 100;
   const pend2 = Math.round(pendiente * 100) / 100;
   const sugerido = pendiente > EPS && pend2 <= lim ? pend2 : lim;
@@ -257,7 +303,8 @@ export function cuantoPublicar({ saldo, price, method }, ops, res, cfg = DEFAULT
 }
 
 /** Costo real por USDT recibido al comprar. */
-export function costoReal({ price, method, q, sellPrice }, cfg = DEFAULT_CFG) {
+export function costoReal({ price, method, q, sellPrice, platform = "apolo" }, cfg0 = DEFAULT_CFG) {
+  const cfg = cfgFor(cfg0, platform);
   const total = q * price;
   const bank = method === "pm" ? pmFee(total, cfg) : 0;
   const recibidos = q * (1 - cfg.apoloPct);
@@ -268,14 +315,16 @@ export function costoReal({ price, method, q, sellPrice }, cfg = DEFAULT_CFG) {
 }
 
 /** Calculadora de brecha: comprar a pb y vender a ps q USDT. */
-export function brecha({ pb, ps, q, method }, cfg = DEFAULT_CFG) {
+export function brecha({ pb, ps, q, method, platform = "apolo" }, cfg0 = DEFAULT_CFG) {
+  const cfg = cfgFor(cfg0, platform);
   const bank = method === "pm" ? pmFee(q * pb, cfg) : 0;
   const gain = q * (ps - pb) - bank - cfg.apoloPct * q * ps - cfg.apoloPct * q * pb;
   return { diff: ps - pb, pct: pb > 0 ? ((ps - pb) / pb) * 100 : 0, gain, bank, be: breakEven(ps, cfg.apoloPct, cfg, method) };
 }
 
 /** Precio de recompra para ganar `deseado` en un lote (o datos manuales). */
-export function recompra({ ps, q, saleFeeRate, deseado = 0, method }, cfg = DEFAULT_CFG) {
+export function recompra({ ps, q, saleFeeRate, deseado = 0, method, platform = "apolo" }, cfg0 = DEFAULT_CFG) {
+  const cfg = cfgFor(cfg0, platform);
   const bank = method === "pm" ? cfg.pmPct : 0;
   const price = q > 0 ? (q * ps * (1 - saleFeeRate) - deseado) / (q * (1 + cfg.apoloPct + bank)) : 0;
   return { price, bePm: breakEven(ps, saleFeeRate, cfg, "pm"), beBancaribe: breakEven(ps, saleFeeRate, cfg, "bancaribe"), beUsd: breakEven(ps, saleFeeRate, cfg, "wally") };
@@ -336,26 +385,29 @@ const roundD = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
 /** Armador de anuncio de compra o venta.
  *  compra: precio = mejor comprador rival + 1 paso, con tope en el precio para no perder del lote abierto más exigente (menos margen).
  *  venta: precio = mejor vendedor rival − 1 paso, total = capital libre. */
-export function armarAnuncio({ modo = "compra", method = "pm", rival = 0, rivalMin = 0, saldo = 0 }, ops, res, cfg = DEFAULT_CFG, now = Date.now()) {
+export function armarAnuncio({ modo = "compra", method = "pm", rival = 0, rivalMin = 0, saldo = 0, platform = "apolo" }, ops, res, cfg0 = DEFAULT_CFG, now = Date.now()) {
+  const plat = platOf(platform);
+  const cfg = cfgFor(cfg0, plat);
   const cur = curOf(method);
   const VES = cur === "VES";
   const step = VES ? 0.1 : 0.001, dec = VES ? 1 : 3;
   const margin = VES ? 0.3 : 0.002;
-  const out = { modo, cur, step, warn: null, status: "ok" };
+  const out = { modo, cur, plat, step, warn: null, status: "ok" };
   if (modo === "venta") {
-    const cap = capital(ops, res, cfg);
+    const f = filterPlat(ops, res, plat);
+    const cap = capital(f.ops, f.res, capCfg(cfg, plat));
     out.precio = rival > 0 ? roundD(rival - step, dec) : null;
     out.total = Math.max(0, Math.floor(cap.disponible * 100) / 100);
     out.fee = out.total * cfg.apoloPct;
     out.recibes = out.precio ? out.total * out.precio : 0;
     out.minimo = VES ? 5 : 2;
     if (out.precio) out.be = { pm: breakEven(out.precio, cfg.apoloPct, cfg, "pm"), bancaribe: breakEven(out.precio, cfg.apoloPct, cfg, "bancaribe"), usd: breakEven(out.precio, cfg.apoloPct, cfg, "wally") };
-    if (!(out.total > 0)) { out.status = "sin"; out.warn = "No tienes USDT libres: todo tu capital está en lotes abiertos por recomprar."; }
+    if (!(out.total > 0)) { out.status = "sin"; out.warn = `No tienes ${unitOf(plat)} libres en ${PLATFORMS[plat].short}: todo tu capital está en lotes abiertos por recomprar.`; }
     return out;
   }
   // compra
-  const open = res.lots.filter((l) => !l.closed && l.cur === cur && l.remaining > EPS).sort((a, b) => a.n - b.n);
-  const beOf = (l) => { const b = lotBreakEven(l, cfg); return VES ? (method === "pm" ? b.pm : b.bancaribe) : b.usd; };
+  const open = res.lots.filter((l) => !l.closed && l.cur === cur && l.plat === plat && l.remaining > EPS).sort((a, b) => a.n - b.n);
+  const beOf = (l) => { const b = lotBreakEven(l, cfg0); return VES ? (method === "pm" ? b.pm : b.bancaribe) : b.usd; };
   let limLot = null, be = Infinity;
   for (const l of open) { const v = beOf(l); if (v < be) { be = v; limLot = l; } }
   out.pendiente = open.reduce((a, l) => a + l.remaining, 0);
@@ -372,7 +424,7 @@ export function armarAnuncio({ modo = "compra", method = "pm", rival = 0, rivalM
   }
   if (precio == null && out.tope != null) precio = out.tope;
   out.precio = precio;
-  if (!open.length) { out.status = "sinlotes"; out.warn = "No tienes lotes abiertos en esta moneda: esta compra no cerraría nada (no hay ganancia que calcular)."; }
+  if (!open.length) { out.status = "sinlotes"; out.warn = `No tienes lotes abiertos de ${PLATFORMS[plat].short} en esta moneda: esta compra no cerraría nada (no hay ganancia que calcular).`; }
   if (!(precio > 0)) return out;
   // total a publicar
   const pm = method === "pm";
@@ -394,10 +446,10 @@ export function armarAnuncio({ modo = "compra", method = "pm", rival = 0, rivalM
   if (out.total > 0) m = Math.min(m, Math.floor(out.total * 100) / 100);
   out.minimo = m;
   out.minFloor = floorQ;
-  out.costoMin = costoReal({ price: precio, method, q: m }, cfg);
+  out.costoMin = costoReal({ price: precio, method, q: m }, cfg);  // cfg ya es el de la plataforma
   // ganancia estimada si se llena todo
   if (out.total > 0) {
-    const sim = computeLots([...ops, { id: "__ad", type: "compra", usdt: out.total, price: precio, method, at: now }], cfg);
+    const sim = computeLots([...ops, { id: "__ad", type: "compra", usdt: out.total, price: precio, method, platform: plat, at: now }], cfg0);
     const i = sim.info.__ad;
     out.pieces = i.pieces.map((p) => ({ lotN: p.lotN, take: p.take, gain: p.gain, closes: p.closesLot }));
     out.gain = i.pieces.reduce((a, p) => a + p.gain, 0);
@@ -438,10 +490,10 @@ export function resumenDia(ops, res, cfg = DEFAULT_CFG, day = dayKey(Date.now())
   const t = periodTotals(ops, res, day);
   const byCompra = res.cfgDia === "compra";
   const cerrados = res.lots.filter((l) => l.closedAt && l.pieces.length && dayKey(byCompra ? l.closedAt : l.openedAt) === day)
-    .map((l) => ({ n: l.n, cur: l.cur, gain: l.gain, usdt: l.usdt, user: l.user }));
+    .map((l) => ({ n: l.n, cur: l.cur, plat: l.plat, gain: l.gain, usdt: l.usdt, user: l.user }));
   const ganDia = new Map();
   for (const r of res.realized) if (dayKey(r.at) === day) ganDia.set(r.lotN, (ganDia.get(r.lotN) || 0) + r.gain);
-  const abiertos = res.lots.filter((l) => !l.closed && l.remaining > EPS).map((l) => ({ n: l.n, cur: l.cur, remaining: l.remaining, ps: l.ps, be: lotBreakEven(l, cfg), user: l.user }));
+  const abiertos = res.lots.filter((l) => !l.closed && l.remaining > EPS).map((l) => ({ n: l.n, cur: l.cur, plat: l.plat, remaining: l.remaining, ps: l.ps, be: lotBreakEven(l, cfg), user: l.user }));
   return {
     day, ...t, cerrados, abiertos, ganDia: [...ganDia.entries()].map(([n, g]) => ({ n, gain: g })),
     metaBsPct: cfg.metaBs > 0 ? (t.gainVES / cfg.metaBs) * 100 : null,
@@ -453,7 +505,7 @@ export function textoResumen(r, cfg = DEFAULT_CFG, dayLabel = r.day) {
   const L = [`🧾 Resumen P2P · ${dayLabel}`, `Ganancia neta: ${signed(r.gainVES, "VES")} · ${signed(r.gainUSD, "USD")}`,
     `${r.nOps} operaciones · ${fmtQ(r.ventasUSDT, 2)} USDT vendidos · ${fmtQ(r.comprasUSDT, 2)} USDT comprados`];
   if (r.cerrados.length) L.push("✅ Lotes cerrados: " + r.cerrados.map((l) => `#${l.n} ${signed(l.gain, l.cur)}`).join(" · "));
-  if (r.abiertos.length) L.push("📦 Por recomprar: " + r.abiertos.map((l) => `#${l.n} ${fmtQ(l.remaining, 2)} USDT (no pasar de ${l.cur === "USD" ? fmt(l.be.usd, 3) : fmt(l.be.pm, 2) + " PM"})`).join(" · "));
+  if (r.abiertos.length) L.push("📦 Por recomprar: " + r.abiertos.map((l) => `#${l.n} ${fmtQ(l.remaining, 2)} ${unitOf(l.plat)} (no pasar de ${l.cur === "USD" ? fmt(l.be.usd, 3) : fmt(l.be.pm, 2) + " PM"})`).join(" · "));
   if (r.metaBsPct != null) L.push(`Meta Bs: ${Math.round(r.metaBsPct)} %`);
   if (r.metaUsdtPct != null) L.push(`Meta Cripto: ${Math.round(r.metaUsdtPct)} %`);
   return L.join("\n");
