@@ -105,6 +105,132 @@ async function doInstall() {
 const installBtn = (cls = "btn sec") => (isStandalone() ? "" : `<button class="${cls}" data-act="install">📲 Instalar app</button>`);
 if ("serviceWorker" in navigator && location.protocol !== "file:") window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
 
+// ---------- 📊 uso de la app (cálculo APROXIMADO de lecturas/escrituras de Firestore) ----------
+// El navegador no puede leer el uso real de Firebase: cada app cuenta lo suyo y lo guarda 1 vez cada ~5 min
+// en <raíz>/{uid}/usage/{AAAA-MM-DD} con increment(). Si las reglas aún no lo permiten, se calla y sigue.
+const U_TZ = "America/Caracas";
+export const uDay = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: U_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+const uShift = (key, n) => { const d = new Date(key + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+export const USAGE_LIMITS = { r: 50000, w: 20000 };
+/** Envuelve el módulo de Firestore: cuenta documentos que llegan del servidor y operaciones de escritura. */
+export function makeUsage(F, { app, root, uid, db, now = () => Date.now(), every = 300000 }) {
+  const c = { r: 0, w: 0, m: 0, opens: 0 }, seen = new WeakSet();
+  let off = false, busy = false, lastFlush = now(), timer = null;
+  const pathCol = (ref) => { const p = String(ref?.path || "").split("/"); return p[0] === root ? p[2] || "" : ""; };
+  const isMove = (ref) => { const k = pathCol(ref); return !!k && k !== "settings" && k !== "usage"; };
+  const W = { ...F };
+  const countSnap = (s, listener) => {
+    if (!s || (s.metadata && s.metadata.fromCache)) return;
+    if (Array.isArray(s.docs)) {
+      const all = s.docs.length, ch = typeof s.docChanges === "function" ? s.docChanges().length : all;
+      // primera respuesta del servidor de una escucha: el servidor cobra todos los documentos (mínimo 1)
+      if (listener && !seen.has(listener)) { seen.add(listener); c.r += Math.max(1, all); }
+      else c.r += listener ? ch : Math.max(1, all);
+    } else c.r += 1;
+  };
+  W.onSnapshot = (ref, ...a) => {
+    const i = a.findIndex((x) => typeof x === "function");
+    if (i < 0) return F.onSnapshot(ref, ...a);
+    const key = {}, next = a[i];
+    a[i] = (s) => { try { countSnap(s, key); } catch {} return next(s); };
+    return F.onSnapshot(ref, ...a);
+  };
+  for (const k of ["getDocs", "getDocsFromServer", "getDoc", "getDocFromServer"]) if (F[k]) W[k] = (...a) => F[k](...a).then((s) => { try { countSnap(s, null); } catch {} return s; });
+  for (const k of ["setDoc", "updateDoc", "deleteDoc", "addDoc"]) if (F[k]) W[k] = (ref, ...a) => { c.w += 1; if (isMove(ref)) c.m += 1; return F[k](ref, ...a); };
+  if (F.writeBatch) W.writeBatch = (...a) => {
+    const b = F.writeBatch(...a); let n = 0, mv = false;
+    const wrap = (k) => { const f = b[k].bind(b); b[k] = (ref, ...x) => { n += 1; if (isMove(ref)) mv = true; f(ref, ...x); return b; }; };
+    ["set", "update", "delete"].forEach(wrap);
+    const commit = b.commit.bind(b); b.commit = () => { c.w += n; if (mv) c.m += 1; return commit(); };
+    return b;
+  };
+  const pending = () => c.r + c.w + c.opens > 0;
+  function flush() {
+    if (off || busy || !uid() || !pending()) return Promise.resolve(false);
+    const take = { ...c }; c.r = c.w = c.m = c.opens = 0; busy = true; lastFlush = now();
+    const t = now(), ref = F.doc(db(), root, uid(), "usage", uDay(t));
+    // la propia escritura del contador cuenta +1 (y nada más)
+    return F.setDoc(ref, { r: F.increment(take.r), w: F.increment(take.w + 1), m: F.increment(take.m), opens: F.increment(take.opens), last: t, app, date: uDay(t) }, { merge: true })
+      .then(() => true)
+      .catch((e) => { if (e && e.code === "permission-denied") off = true; else { c.r += take.r; c.w += take.w; c.m += take.m; c.opens += take.opens; } return false; })
+      .finally(() => { busy = false; });
+  }
+  function start() {
+    if (timer || typeof setInterval !== "function") return;
+    timer = setInterval(() => { if (now() - lastFlush >= every) flush(); }, 60000); timer?.unref?.();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+  }
+  function open() { c.opens += 1; lastFlush = now() - every + 30000; start(); } // la apertura se guarda a los ~30 s
+  return { F: W, flush, open, counts: c, reset: () => { off = false; c.r = c.w = c.m = c.opens = 0; } };
+}
+/** Resumen por usuario a partir de sus documentos de uso (los del admin no ven los datos de los demás). */
+export function usageSummary(users, byUid, now = Date.now()) {
+  const today = uDay(now), d7 = uShift(today, -6), d30 = uShift(today, -29);
+  const wd = new Date(today + "T12:00:00Z").getUTCDay(), monday = uShift(today, -((wd + 6) % 7));
+  const rows = users.map((u) => {
+    const docs = (byUid[u.id] || []).filter((d) => d.date >= d30);
+    const act = (from) => docs.filter((d) => d.date >= from && (Number(d.opens) > 0 || Number(d.r) > 0 || Number(d.w) > 0)).length;
+    const sum = (from, f, to = "9999") => docs.filter((d) => d.date >= from && d.date <= to).reduce((a, d) => a + (Number(d[f]) || 0), 0);
+    const last = Math.max(0, ...docs.map((d) => Number(d.last) || 0));
+    return { id: u.id, name: u.name || "", email: u.email || "", last, act7: act(d7), act30: act(d30), opens7: sum(d7, "opens"), moves: sum(monday, "m"),
+      rHoy: sum(today, "r", today), wHoy: sum(today, "w", today), r7: sum(d7, "r"), w7: sum(d7, "w") };
+  }).sort((a, b) => b.last - a.last);
+  return { rows, today, d30 };
+}
+export function usageBar(used, limit) {
+  const pct = limit > 0 ? (used / limit) * 100 : 0;
+  return { used, limit, pct: Math.round(pct * 10) / 10, left: Math.max(0, limit - used), cls: pct >= 80 ? "red" : pct >= 50 ? "warn" : "ok" };
+}
+/** Carga (solo al abrir, no en vivo): por usuario, sus días de los últimos 30 (una consulta simple, sin índice compuesto);
+ *  de la otra app del mismo proyecto, solo el documento de hoy de cada usuario. */
+export async function loadUsage(F, db, { root, users, otherRoot = null, now = Date.now() }) {
+  const today = uDay(now), d30 = uShift(today, -29), byUid = {};
+  await Promise.all(users.map((u) => F.getDocs(F.query(F.collection(db, root, u.id, "usage"), F.where("date", ">=", d30)))
+    .then((qs) => { byUid[u.id] = qs.docs.map((d) => ({ id: d.id, ...d.data() })); }).catch(() => { byUid[u.id] = []; })));
+  let other = null;
+  if (otherRoot) {
+    other = { r: 0, w: 0, users: 0, ok: true };
+    try {
+      const qs = await F.getDocs(F.collection(db, otherRoot));
+      await Promise.all(qs.docs.map((d) => F.getDoc(F.doc(db, otherRoot, d.id, "usage", today)).then((s) => {
+        const x = s.exists() ? s.data() : null; if (x) { other.r += Number(x.r) || 0; other.w += Number(x.w) || 0; other.users += 1; }
+      }).catch(() => {})));
+    } catch { other.ok = false; }
+  }
+  return { byUid, other, at: now };
+}
+export function usageCardHtml(st, { appLabel, otherLabel = null, esc = (s) => String(s), when = (ms) => new Date(ms).toLocaleString("es-VE") }) {
+  const n = (x) => Math.round(Number(x) || 0).toLocaleString("es-VE");
+  const head = `<div class="card" id="uso-card"><h2>📊 Uso de la app</h2>`;
+  const note = `<p class="note">Es un cálculo aproximado. La cifra exacta está en la consola de Firebase → Firestore → Uso. Se reinicia ~4:00 a. m. hora de Venezuela.</p>`;
+  if (!st || st.loading) return `${head}<p class="note">Cuánto usa cada persona la app y cuánto queda del cupo gratis de Firebase de hoy.</p>
+    <button class="btn sec" data-act="uso-load" ${st && st.loading ? "disabled" : ""}>${st && st.loading ? "⏳ Cargando…" : "📊 Ver uso de la app"}</button>${note}</div>`;
+  const S2 = usageSummary(st.users, st.data.byUid, st.data.at);
+  const mineR = S2.rows.reduce((a, r) => a + r.rHoy, 0), mineW = S2.rows.reduce((a, r) => a + r.wHoy, 0);
+  const o = st.data.other, R = usageBar(mineR + (o ? o.r : 0), USAGE_LIMITS.r), Wb = usageBar(mineW + (o ? o.w : 0), USAGE_LIMITS.w);
+  const bar = (t, b) => `<div class="uso-bar"><div class="s"><b>${t}</b>: ${n(b.used)} de ${n(b.limit)} (${String(b.pct).replace(".", ",")} %) · Queda gratis: <b>${n(b.left)}</b></div>
+    <div style="height:10px;border-radius:99px;background:var(--surface-2);border:1px solid var(--border);overflow:hidden"><div style="height:100%;width:${Math.min(100, b.pct)}%;background:${b.cls === "red" ? "#dc2626" : b.cls === "warn" ? "#f59e0b" : "#16a34a"}"></div></div></div>`;
+  return `${head}<h3 style="margin:6px 0">Hoy en este proyecto</h3>
+    ${otherLabel ? `<p class="note">${esc(otherLabel)} comparten esta cuota${o && !o.ok ? " (no se pudo leer la otra app)" : ""}. ${esc(appLabel)}: ${n(mineR)} lecturas / ${n(mineW)} escrituras${o ? ` · la otra: ${n(o.r)} / ${n(o.w)}` : ""}.</p>` : ""}
+    ${bar("Lecturas estimadas", R)}${bar("Escrituras estimadas", Wb)}
+    <div class="list" style="margin-top:10px">${S2.rows.map((r) => `<div class="row uso-user" style="display:block"><div class="t">${esc(r.name || r.email || "(sin nombre)")}</div>
+      <div class="s">Última vez: ${r.last ? esc(when(r.last)) : "sin datos todavía"} · Días activo: ${r.act7}/7 · ${r.act30}/30 · Aperturas (7 días): ${n(r.opens7)}</div>
+      <div class="s">Movimientos anotados esta semana: ${n(r.moves)} · Hoy: ${n(r.rHoy)} lecturas / ${n(r.wHoy)} escrituras · 7 días: ${n(r.r7)} / ${n(r.w7)}</div></div>`).join("") || `<div class="empty">Sin usuarios.</div>`}</div>
+    <div class="gap"></div><button class="btn sec" data-act="uso-load">🔄 Actualizar</button>${note}</div>`;
+}
+let USAGE = null;
+let usoState = null;
+function loadUsoAdmin() {
+  if (!S.fb || usoState?.loading) return;
+  const users = [...S.adminUsers];
+  usoState = { loading: true }; scheduleRender();
+  loadUsage(S.fb.F, S.fb.db, { root: ROOT, users, otherRoot: "users" })
+    .then((data) => { usoState = { users, data }; })
+    .catch((e) => { console.warn("uso", e); usoState = null; toast("No se pudo leer el uso"); })
+    .finally(scheduleRender);
+}
+const usoCard = () => usageCardHtml(usoState, { appLabel: "Cuentas P2P", otherLabel: "Cuentas P2P + Ventas", esc, when: whenF });
+
 // ---------- arranque ----------
 const configured = firebaseConfig && firebaseConfig.apiKey && !/PEGA_AQUI/.test(firebaseConfig.apiKey);
 async function boot() {
@@ -125,7 +251,8 @@ async function boot() {
     let db;
     try { db = fsMod.initializeFirestore(app, { localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }) }); }
     catch { db = fsMod.getFirestore(app); }
-    S.fb = { app, auth, db, A: authMod, F: fsMod, gemini: appCheckOk };
+    USAGE = makeUsage(fsMod, { app: "p2p", root: ROOT, uid: () => S.user?.uid, db: () => S.fb.db });
+    S.fb = { app, auth, db, A: authMod, F: USAGE.F, gemini: appCheckOk };
     authMod.onAuthStateChanged(auth, onUser);
   } catch (e) {
     console.error(e);
@@ -174,6 +301,7 @@ function startDataIfAllowed() {
   stopData();
   if (!canUse()) return;
   const { F } = S.fb;
+  if (USAGE && !S.usoOpened) { S.usoOpened = true; USAGE.open(); }
   let got = 0;
   const mark = () => { if (++got >= 3) S.ready = true; scheduleRender(); };
   dataUnsub.push(F.onSnapshot(col("ops"), (qs) => { S.ops = qs.docs.map((d) => ({ id: d.id, ...d.data() })); mark(); }, (e) => { console.error(e); toast("Sin permiso para leer datos: " + (e.code || "")); }));
@@ -619,6 +747,7 @@ function viewAdmin() {
   const pend = u.filter((x) => (x.status || "pendiente") === "pendiente").length;
   const d = (v) => { const ms = tsToMs(v); return ms ? whenF(ms) : "—"; };
   return `<div class="card hero"><div class="label">Panel de administrador · Cuentas P2P</div><div class="big">${u.length} usuario${u.length === 1 ? "" : "s"}</div><div class="sub">${pend} esperando aprobación</div></div>
+  ${usoCard()}
   ${cobroCard()}
   <div class="card glass"><h2>👑 Quién entra a tu app</h2>
   ${u.length ? u.map((x) => {
@@ -1502,6 +1631,7 @@ function bindCommon() {
       else if (a === "pago") sheetPago();
       else if (a === "plan") changePlan(el.dataset.id, Number(el.dataset.m));
       else if (a === "precio") sheetPrecio(el.dataset.id);
+      else if (a === "uso-load") loadUsoAdmin();
       else if (a === "st") {
         const F = S.fb.F, tgt = S.adminUsers.find((u) => u.id === el.dataset.id) || {};
         const upd = { status: el.dataset.st, reviewedAt: F.serverTimestamp() };
