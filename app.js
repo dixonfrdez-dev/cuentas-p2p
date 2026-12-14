@@ -367,10 +367,12 @@ function renderAuth(msg = "", ok = "") {
 }
 function renderWaiting() {
   const blocked = S.profile?.status === "bloqueado";
+  const waAviso = blocked ? "" : P.avisoAprobacionLink(S.pago?.whatsapp, APP_NAME, S.user.email);
   $app.innerHTML = `<div class="auth">${LOGO}<div class="card glass center-msg"><div class="em">${blocked ? "🚫" : "⏳"}</div>
     <h2>${blocked ? "Tu acceso está bloqueado" : "Esperando aprobación"}</h2>
     <p class="note">${blocked ? "El administrador te quitó el acceso." : `Hola ${esc(S.profile?.name || "")}, tu cuenta (<b>${esc(S.user.email)}</b>) ya está creada. Cuando el administrador te apruebe, esta pantalla se abre sola.`}</p>
     ${S.isAdmin ? `<button class="btn" data-act="tab" data-tab="admin">Abrir panel de admin</button>` : ""}
+    ${waAviso ? `<a class="btn" href="${esc(waAviso)}" target="_blank" rel="noopener">💬 Avisar por WhatsApp para que me aprueben</a><div class="gap"></div>` : ""}
     <button class="btn sec" data-act="logout">Salir</button></div>${installBtn()}<button class="btn sec share-open" data-share>📤 Compartir la app</button></div>`;
   bindCommon();
 }
