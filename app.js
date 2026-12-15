@@ -432,7 +432,7 @@ function pricePill(x) {
 }
 function planBtns(x) {
   if ((x.email || "").toLowerCase() === OWNER_EMAIL || (x.status || "pendiente") !== "aprobado") return "";
-  return `<button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="1">+1 mes</button><button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="3">+3 meses</button><button class="btn red-b small" data-act="plan" data-id="${esc(x.id)}" data-m="0">Quitar</button><button class="btn sec small" data-act="plan" data-id="${esc(x.id)}" data-m="-1">${x.free === true ? "Quitar gratis" : "💝 Gratis siempre"}</button><button class="btn sec small" data-act="precio" data-id="${esc(x.id)}">💲 Precio especial</button>`;
+  return `<button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="1">+1 mes</button><button class="btn green-b small" data-act="plan" data-id="${esc(x.id)}" data-m="3">+3 meses</button><button class="btn sec small" data-act="plan-menos" data-id="${esc(x.id)}">−1 mes</button><button class="btn sec small" data-act="plan-fecha" data-id="${esc(x.id)}">📅 Fecha exacta</button><button class="btn red-b small" data-act="plan" data-id="${esc(x.id)}" data-m="0">Quitar</button><button class="btn sec small" data-act="plan" data-id="${esc(x.id)}" data-m="-1">${x.free === true ? "Quitar gratis" : "💝 Gratis siempre"}</button><button class="btn sec small" data-act="precio" data-id="${esc(x.id)}">💲 Precio especial</button>`;
 }
 function cobroCard() {
   const pg = S.pago || P.cleanPago(null);
@@ -504,6 +504,46 @@ async function changePlan(id, months) {
   }
   try { await F.updateDoc(F.doc(S.fb.db, ROOT, id), { ...upd, planChangedAt: F.serverTimestamp() }); toast(months > 0 ? `+${months} mes${months > 1 ? "es" : ""} ✅` : "Acceso quitado"); }
   catch (e) { toast("No se pudo: " + (e.code || e.message)); }
+}
+
+// −1 mes: corregir si se puso un mes de más (baja 30 días de paidUntil).
+async function menosMes(id) {
+  const x = S.adminUsers.find((u) => u.id === id); if (!x) return;
+  const cur = P.tsMs(x.paidUntil);
+  if (!cur) { toast("No tiene mes pagado que bajar (está en prueba o gratis)"); return; }
+  const nuevo = P.subtractMonth(cur), now = Date.now();
+  const quien = x.name || x.email || "";
+  const msg = nuevo <= now
+    ? `¿Bajarle un mes a ${quien}? Quedaría vencido el ${dayOnly(nuevo)} y no podría anotar. ¿Seguro?`
+    : `¿Bajarle un mes a ${quien}? Vencería el ${dayOnly(nuevo)} (antes ${dayOnly(cur)}).`;
+  if (!confirm(msg)) return;
+  const { F } = S.fb;
+  try { await F.updateDoc(F.doc(S.fb.db, ROOT, id), { paidUntil: F.Timestamp.fromMillis(nuevo), planChangedAt: F.serverTimestamp() }); toast(`−1 mes ✅ Vence el ${dayOnly(nuevo)}${x.free === true ? " (sigue 💝 Gratis siempre)" : ""}`); }
+  catch (e) { toast("No se pudo: " + (e.code || e.message)); }
+}
+// 📅 Fecha exacta: poner el vencimiento en la fecha que pagó, fin del día en Caracas.
+function sheetFechaExacta(id) {
+  const x = S.adminUsers.find((u) => u.id === id); if (!x) return;
+  const cur = P.tsMs(x.paidUntil), st = P.planState(x, Date.now(), false);
+  const actual = x.free === true ? "💝 Gratis siempre (esta fecha no le afecta mientras siga gratis)"
+    : st.kind === "paid" ? `Pagado hasta el <b>${esc(dayOnly(st.until))}</b>`
+    : st.kind === "trial" ? `En prueba gratis hasta el <b>${esc(dayOnly(st.until))}</b>`
+    : "Vencido";
+  openSheet("📅 Fecha exacta de vencimiento", `<p class="note">Para <b>${esc(x.name || x.email || "")}</b>. Ahora: ${actual}.</p>
+    <label class="f" for="pf-fecha">Vence el día</label><input id="pf-fecha" class="in" type="date" value="${P.dateInputValue(cur && cur > Date.now() ? cur : Date.now() + 30 * P.DAY)}">
+    <p class="note">Queda pagado hasta el final de ese día (hora de Venezuela). Sirve si pagó por una fecha o unos meses exactos.</p>
+    <div class="err" id="pf-err"></div>
+    <button class="btn" id="pf-save">Guardar fecha</button>
+    <button class="btn sec" data-close>Cancelar</button>`);
+  document.getElementById("pf-save").onclick = async () => {
+    const err = document.getElementById("pf-err");
+    const ms = P.exactDateEndMs(val("pf-fecha"));
+    if (ms == null) { err.textContent = "Escoge una fecha válida."; return; }
+    if (ms <= Date.now() && !confirm(`Esa fecha ya pasó: quedaría vencido el ${dayOnly(ms)}. ¿Seguro?`)) return;
+    const { F } = S.fb;
+    try { await F.updateDoc(F.doc(S.fb.db, ROOT, id), { paidUntil: F.Timestamp.fromMillis(ms), planChangedAt: F.serverTimestamp() }); closeSheet(); toast(`📅 Pagado hasta el ${dayOnly(ms)} ✅${x.free === true ? " (sigue 💝 Gratis siempre)" : ""}`); }
+    catch (e) { err.textContent = "No se pudo guardar: " + (e.code || e.message); }
+  };
 }
 
 // ---------- pantalla principal ----------
@@ -1633,6 +1673,8 @@ function bindCommon() {
       else if (a === "pago") sheetPago();
       else if (a === "plan") changePlan(el.dataset.id, Number(el.dataset.m));
       else if (a === "precio") sheetPrecio(el.dataset.id);
+      else if (a === "plan-menos") menosMes(el.dataset.id);
+      else if (a === "plan-fecha") sheetFechaExacta(el.dataset.id);
       else if (a === "uso-load") loadUsoAdmin();
       else if (a === "uso-close") { usoState = null; scheduleRender(); }
       else if (a === "st") {
