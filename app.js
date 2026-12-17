@@ -1078,17 +1078,29 @@ function tool(k, lotN) {
       <div class="kv"><span>Sugerido para tu próxima oferta de venta</span><b>${fmt(Math.max(0, c.disponible), 2)} ${U}</b></div>
       <p class="note">Las ganancias en Bs se pasan a USDT con el precio de venta de su lote. Cambia el capital inicial en Ajustes.</p>`);
   } else if (k === "brecha") {
-    openSheet("↔️ Calculadora de brecha", `<div class="two"><div>${numField("t-pb", "Compro a", "Ej: 1.051", "", "bs")}</div><div>${numField("t-ps", "Vendo a", "Ej: 1.078", "", "bs")}</div></div>
-      <div class="two"><div>${numField("t-q", "Cantidad (USDT/USDC)", "57")}</div><div><label class="f" for="t-met">Método de la compra</label><select id="t-met" class="in">${methodOptions("pm")}</select></div></div>
-      ${platField("t-plat", defPlat())}<div class="preview" id="t-out"></div>`);
+    const defMet = tabCur() === "USD" ? "wally" : "pm";
+    const metOpts = (sel) => `<optgroup label="Bolívares (Bs)">${Object.entries(METHODS).filter(([, x]) => x.cur === "VES").map(([kk, x]) => `<option value="${kk}" ${kk === sel ? "selected" : ""}>${x.label} (Bs)</option>`).join("")}</optgroup><optgroup label="Dólares ($)">${Object.entries(METHODS).filter(([, x]) => x.cur === "USD").map(([kk, x]) => `<option value="${kk}" ${kk === sel ? "selected" : ""}>${x.label} ($)</option>`).join("")}</optgroup>`;
+    openSheet("↔️ Calculadora de brecha", `<div class="two"><div><label class="f" for="t-met">Moneda y método</label><select id="t-met" class="in">${metOpts(defMet)}</select></div><div>${platField("t-plat", defPlat())}</div></div>
+      <div class="two"><div>${numField("t-pb", "Compro a", "Ej: 1.051", "", "bs")}</div><div>${numField("t-ps", "Vendo a", "Ej: 1.078", "", "bs")}</div></div>
+      ${numField("t-q", "Cantidad (USDT/USDC)", "57")}<div class="preview" id="t-out"></div>`);
     const out = () => {
-      const pb = numOf("t-pb"), ps = numOf("t-ps"), q = numOf("t-q") || 1, m = val("t-met"), cur = curOf(m), pl = val("t-plat");
-      if (!(pb > 0 && ps > 0)) { document.getElementById("t-out").innerHTML = "Escribe los dos precios."; return; }
+      const pb = numOf("t-pb"), ps = numOf("t-ps"), q = numOf("t-q") || 1, m = val("t-met"), cur = curOf(m), pl = val("t-plat"), U = unitOf(pl);
+      const usd = cur === "USD", sym = usd ? "$" : "Bs";
+      ["t-pb", "t-ps"].forEach((i) => (document.getElementById(i).dataset.mode = usd ? "dec" : "bs"));
+      document.getElementById("t-pb").placeholder = usd ? "Ej: 1,016" : "Ej: 1.051";
+      document.getElementById("t-ps").placeholder = usd ? "Ej: 1,049" : "Ej: 1.078";
+      document.querySelector("label[for='t-pb']").textContent = `Compro a (${sym} por ${U})`;
+      document.querySelector("label[for='t-ps']").textContent = `Vendo a (${sym} por ${U})`;
+      document.querySelector("label[for='t-q']").textContent = `Cantidad (${U})`;
+      const beLine = (be) => `Precio máximo de recompra para no perder: <b>≤ ${usd ? "$" + fmt(be, 3) : "Bs " + fmtQ(be, 3)}</b> por ${U}`;
+      if (!(ps > 0)) { document.getElementById("t-out").innerHTML = `Escribe a cuánto vendes y a cuánto compras (${sym} por ${U}).`; return; }
+      if (!(pb > 0)) { document.getElementById("t-out").innerHTML = `${beLine(C.brecha({ pb: ps, ps, q, method: m, platform: pl }, cfg).be)}<br><span class="muted">Escribe el precio de compra para ver la ganancia.</span>`; return; }
       const r = C.brecha({ pb, ps, q, method: m, platform: pl }, cfg), alt = m === "pm" ? C.brecha({ pb, ps, q, method: "bancaribe", platform: pl }, cfg) : null;
-      document.getElementById("t-out").innerHTML = `Brecha: <b>${priceF(r.diff, cur)}</b> (${fmt(r.pct, 2)} %)<br>Ganancia neta con ${METHODS[m].label}: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur)}</b>${alt ? `<br>Por Bancaribe sería: <b>${signed(alt.gain, cur)}</b>` : ""}<br><span class="muted">Incluye la comisión de ${PLATFORMS[platOf(pl)].short} (${fmtQ(C.platPct(cfg, pl) * 100, 3)} %) en la venta y la compra${m === "pm" ? " y el banco" : ""}.</span>`;
+      const dec = usd ? 3 : 2, crypto = (r.gainCrypto >= 0 ? "+" : "−") + fmtQ(Math.abs(r.gainCrypto), 4) + " " + U;
+      document.getElementById("t-out").innerHTML = `Brecha por ${U}: <b>${usd ? "$" + fmt(r.diff, 3) : "Bs " + fmtQ(r.diff, 3)}</b> (${fmt(r.pct, 2)} %)<br>Ganancia neta con ${METHODS[m].label}: <b class="${r.gain >= 0 ? "green" : "red"}">${signed(r.gain, cur, dec)} ≈ ${crypto}</b><br>Ganancia por ${U}: <b class="${r.gainPerUnit >= 0 ? "green" : "red"}">${signed(r.gainPerUnit, cur, 3)}</b>${alt ? `<br>Por Bancaribe sería: <b>${signed(alt.gain, cur, dec)} ≈ ${(alt.gainCrypto >= 0 ? "+" : "−") + fmtQ(Math.abs(alt.gainCrypto), 4)} ${U}</b>` : ""}<br>${beLine(r.be)}<br><span class="muted">Incluye la comisión de ${PLATFORMS[platOf(pl)].short} (${fmtQ(C.platPct(cfg, pl) * 100, 3)} %) en la venta y la compra${m === "pm" ? " y el banco (en órdenes muy pequeñas el mínimo de Bs " + fmt(cfg.pmMin, 0) + " sube el costo)" : ""}. El ≈ en ${U} es la ganancia pasada a cripto al precio de compra.</span>`;
     };
     wirePlat(out);
-    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = () => { const m = val("t-met"); ["t-pb", "t-ps"].forEach((i) => (document.getElementById(i).dataset.mode = curOf(m) === "VES" ? "bs" : "dec")); out(); }; out();
+    document.getElementById("ov").addEventListener("input", out); document.getElementById("t-met").onchange = out; out();
   } else if (k === "recompra") {
     const open = res.lots.filter((l) => !l.closed);
     openSheet("🎯 Calculadora de recompra", `<label class="f" for="t-lot">Lote</label><select id="t-lot" class="in">${lotOptions(res, lotN || open[0]?.n)}<option value="manual" ${open.length ? "" : "selected"}>Escribir a mano…</option></select>
@@ -1696,4 +1708,5 @@ function bindCommon() {
 
 // aviso diario de lote viejo mientras la app está abierta
 setInterval(() => { if (S.ready && ["dash", "ves", "usd"].includes(S.tab) && !$modal.innerHTML) render(); }, 5 * 60 * 1000);
+export const __test = { S, tool, closeSheet };
 boot();

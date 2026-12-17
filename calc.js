@@ -314,12 +314,15 @@ export function costoReal({ price, method, q, sellPrice, platform = "apolo" }, c
   return { total, bank, recibidos, costo, minRec, gananciaUSDT: venta ? venta - costo : null };
 }
 
-/** Calculadora de brecha: comprar a pb y vender a ps q USDT. */
+/** Calculadora de brecha: comprar a pb y vender a ps q USDT/USDC (Bs por Pago Móvil/banco o $ por Wally/Zinli).
+ *  gainCrypto = ganancia pasada a USDT/USDC al precio de compra (lo que te queda en cripto al recomprar). */
 export function brecha({ pb, ps, q, method, platform = "apolo" }, cfg0 = DEFAULT_CFG) {
   const cfg = cfgFor(cfg0, platform);
   const bank = method === "pm" ? pmFee(q * pb, cfg) : 0;
   const gain = q * (ps - pb) - bank - cfg.apoloPct * q * ps - cfg.apoloPct * q * pb;
-  return { diff: ps - pb, pct: pb > 0 ? ((ps - pb) / pb) * 100 : 0, gain, bank, be: breakEven(ps, cfg.apoloPct, cfg, method) };
+  return { diff: ps - pb, pct: pb > 0 ? ((ps - pb) / pb) * 100 : 0, gain, bank,
+    gainPerUnit: q > 0 ? gain / q : 0, gainCrypto: pb > 0 ? gain / pb : 0,
+    be: breakEven(ps, cfg.apoloPct, cfg, method) };
 }
 
 /** Precio de recompra para ganar `deseado` en un lote (o datos manuales). */
